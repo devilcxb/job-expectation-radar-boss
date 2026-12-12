@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CTO / CIO 岗位期望雷达</title>
+<title>岗位期望雷达 · Job Expectation Radar</title>
 <style>
   :root{
     --bg:#f6f7f9; --card:#ffffff; --text:#1b1f24; --muted:#6b7280; --line:#e5e7eb;
@@ -64,11 +64,11 @@
 <body>
 <div class="wrap">
   <header>
-    <h1>CTO / CIO 岗位期望雷达</h1>
-    <p class="sub">从 BOSS直聘「沟通 → 查看职位」的岗位描述出发，对照简历，提炼市场对技术一号位的期望，并回答「简历还缺哪些信息字段」。只做信息对照，不做能力判断。</p>
+    <h1>岗位期望雷达</h1>
+    <p class="sub">把招聘平台上「沟通 → 查看职位」的岗位描述批量采集下来，归纳成期望维度、高频关键词与硬性门槛，再对照一份简历，输出「简历还缺哪些信息字段」。只做信息对照，不做能力判断。</p>
     <div class="badges">
-      <span class="badge">数据驱动</span><span class="badge">12 个期望维度</span>
-      <span class="badge">不做能力评分</span><span class="badge">可复现 · scripts/analyze.py</span>
+      <span class="badge">JD 批量采集</span><span class="badge">维度 / 关键词 / 门槛统计</span>
+      <span class="badge">信息字段缺口</span><span class="badge">可复现 · scripts/analyze.py</span>
     </div>
   </header>
 
@@ -97,22 +97,22 @@
     <h2>四、简历需要补充的信息字段</h2>
     <p class="hint">下列字段在简历盘点中未出现；这不是能力缺口，而是「信息字段缺口」。每项写法骨架见报告 02。</p>
     <div class="missing" id="missing"></div>
-    <div class="callout"><strong>P0 最关键的 4 项：</strong>3-5 年路线图与预算口径 · 营收/利润口径的经营结果 · AI 落地可量化结果 · AI 工程化细节（RAG/Agent/成本/评测）。</div>
+    <p class="note" style="margin-top:14px">字段的优先级分级与填空式写法骨架见 <a href="../report/02-简历信息缺口清单.md">报告 02</a>。</p>
   </section>
 
   <section>
     <h2>五、数据来源与口径</h2>
     <p class="note" id="sourcenote"></p>
     <p class="brands" id="brands"></p>
-    <div class="callout"><strong>限制：</strong>批量补采过程中 BOSS直聘触发账户级安全验证（code 36），24 个会话的 JD 正文未全部取得；JD 原文证据主要来自 18 份公开语料，BOSS 侧提供岗位命名、公司、薪资与沟通话术等真实上下文。采集链路已固化在 <code>scripts/collect.py</code>，验证解除后可补采并由 <code>scripts/analyze.py</code> 重算全部指标。</div>
+    <div class="callout" id="coverage"></div>
     <p class="note" style="margin-top:14px">
-      详细报告：<a href="../report/01-CTO-CIO岗位期望图谱.md">01 岗位期望图谱</a> ·
-      <a href="../report/02-简历需补充的信息清单.md">02 简历需补充的信息清单</a> ·
+      详细报告：<a href="../report/01-岗位期望图谱.md">01 岗位期望图谱</a> ·
+      <a href="../report/02-简历信息缺口清单.md">02 简历信息缺口清单</a> ·
       <a href="../report/03-数据指标.md">03 数据指标</a>
     </p>
   </section>
 
-  <footer>CTO / CIO Expectation Radar · MIT · 由 scripts/analyze.py 生成数据</footer>
+  <footer>Job Expectation Radar · MIT · 由 scripts/analyze.py 生成数据</footer>
 </div>
 <script>
 fetch('./data.json').then(r=>r.json()).then(m=>{
@@ -135,9 +135,14 @@ fetch('./data.json').then(r=>r.json()).then(m=>{
   document.getElementById('thresholds').innerHTML=m.thresholds.map(t=>`<tr><td>${t.name}</td><td class="num">${t.count}</td><td class="note">${(t.examples||[]).slice(0,2).join('；')||'—'}</td></tr>`).join('');
   const miss=m.resume_fields.filter(f=>!f.present);
   document.getElementById('missing').innerHTML=miss.map(f=>`<div class="miss"><span class="dot"></span>${f.field}</div>`).join('');
-  document.getElementById('sourcenote').innerHTML=`<strong>${m.external_corpus_size}</strong> 份公开 CTO/CIO JD 摘录（2025-2026 年，来源链接见 <code>data/raw/jd-corpus.json</code>），
-    加上 <strong>${m.boss_jd_count}</strong> 份 BOSS直聘实采 JD 正文；BOSS 侧另有 <strong>${m.boss_conversation_count}</strong> 条沟通会话、<strong>${m.delivery_count}</strong> 张投递卡片。
+  document.getElementById('sourcenote').innerHTML=`<strong>${m.external_corpus_size}</strong> 份外部 JD 语料（任职要求摘录，来源链接见 <code>data/raw/jd-corpus.json</code>），
+    加上 <strong>${m.boss_jd_count}</strong> 份招聘平台实采 JD 正文；另有 <strong>${m.boss_conversation_count}</strong> 条沟通会话、<strong>${m.delivery_count}</strong> 张投递卡片作为样本画像。
     频次为对语料的归纳，不是全市场统计；薪酬口径未统一。`;
+  const gap=m.boss_conversation_count-m.boss_jd_count;
+  document.getElementById('coverage').style.background=gap>0?'var(--warn-soft)':'var(--accent-soft)';
+  document.getElementById('coverage').innerHTML=gap>0
+    ? `<strong>数据覆盖：</strong>${m.boss_conversation_count} 条沟通会话中实采到 ${m.boss_jd_count} 份 JD 正文，尚有 ${gap} 份未取得。采集链路见 <code>scripts/collect.py</code>，补齐后由 <code>scripts/analyze.py</code> 重算全部指标。`
+    : `<strong>数据覆盖：</strong>${m.boss_conversation_count} 条沟通会话对应的 JD 正文已全部实采（${m.boss_jd_count} 份），指标由 <code>scripts/analyze.py</code> 自动生成。`;
   document.getElementById('brands').innerHTML='<strong>会话涉及公司：</strong>'+m.boss_brands.join(' · ');
 }).catch(err=>{
   document.getElementById('kpis').innerHTML='<div class="kpi" style="grid-column:1/-1"><span>数据加载失败：请通过 HTTP 服务打开本页（GitHub Pages 或 <code>python3 -m http.server 8000 --directory docs</code>）。<br>'+err+'</span></div>';
