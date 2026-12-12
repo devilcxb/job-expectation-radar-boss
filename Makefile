@@ -1,0 +1,7 @@
+.PHONY: all check preview
+all:
+	./run.sh
+check:
+	python3 scripts/verify.py
+preview:
+	python3 -m http.server 8000 --directory docs

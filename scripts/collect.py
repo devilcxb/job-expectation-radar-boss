@@ -11,7 +11,9 @@
 ------------
 1. --cdp http://127.0.0.1:9222 （推荐）
    连接一个已启动、已登录、且已完成平台安全验证的 Chrome 调试实例，
-   在页面上下文里发请求。登录态、浏览器指纹与验证状态完全一致，最不容易触发风控。
+   在同源静态页（/robots.txt）上下文里发请求。登录态、浏览器指纹与验证状态完全一致。
+   不用 /web/geek/chat 作载体：该页前端在风控态下会把自己导航到 about:blank，
+   使页面失去同源上下文、fetch 失效。
    启动调试实例（须用非默认 profile 才能开调试端口）：
      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \\
        --remote-debugging-port=9222 --user-data-dir=/path/to/profile --no-first-run
@@ -54,6 +56,14 @@ BASE = "https://www.zhipin.com"
 FRIEND_LIST = "/wapi/zprelation/friend/getGeekFriendList.json"
 JOB_DETAIL = "/wapi/zpgeek/job/detail.json"
 CHAT_PAGE = "/web/geek/chat"
+CARRIER = "/robots.txt"   # 同源静态页：不会被执行风控自检的前端脚本清空
+VERIFY_PAGE = "/web/passport/zp/verify.html"
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_CDP = "http://127.0.0.1:9222"
+CHROME_EXE = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+RUNTIME_PROFILE = ROOT / ".runtime" / "chrome-profile"
+CACHED_COOKIES = ROOT / ".runtime" / "cookies.json"
 
 UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -194,6 +204,12 @@ def solve_challenge(cookies: dict[str, str], challenge: dict) -> str | None:
         b = p.chromium.launch(**kw)
         ctx = b.new_context()
         ctx.add_cookies(ck)
+
+        def save_cookies() -> None:
+            CACHED_COOKIES.parent.mkdir(parents=True, exist_ok=True)
+            jar = {c["name"]: c["value"] for c in ctx.cookies(BASE)}
+            CACHED_COOKIES.write_text(json.dumps(jar, ensure_ascii=False, indent=2), encoding="utf-8")
+
         page = ctx.new_page()
         page.goto(url, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(5000)
@@ -249,6 +265,151 @@ def collect(cookies: dict[str, str], delay: float = 0.7) -> list[dict]:
     return jobs
 
 
+def cdp_alive(url: str, timeout: float = 3.0) -> bool:
+    try:
+        return requests.get(url.rstrip("/") + "/json/version", timeout=timeout).ok
+    except Exception:
+        return False
+
+
+def launch_debug_chrome(port: int = 9222, headless: bool = False) -> subprocess.Popen:
+    """启动一个独立 profile 的调试实例（新版 Chrome 不允许默认 profile 开调试端口）。"""
+    if not os.path.exists(CHROME_EXE):
+        raise RuntimeError(f"找不到 Chrome: {CHROME_EXE}")
+    RUNTIME_PROFILE.mkdir(parents=True, exist_ok=True)
+    args = [
+        CHROME_EXE,
+        f"--remote-debugging-port={port}",
+        f"--user-data-dir={RUNTIME_PROFILE}",
+        "--no-first-run", "--no-default-browser-check",
+        "--no-sandbox", "--disable-gpu", "--disable-software-rasterizer",
+        "--disable-blink-features=AutomationControlled",
+        "--window-size=1400,950",
+    ]
+    if headless:
+        args.append("--headless=new")
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(40):
+        if cdp_alive(f"http://127.0.0.1:{port}", 1.0):
+            return proc
+        if proc.poll() is not None:
+            raise RuntimeError("Chrome 调试实例启动后立即退出")
+        time.sleep(0.5)
+    proc.terminate()
+    raise RuntimeError(f"等待 {port} 调试端口超时")
+
+
+class BrowserSession:
+    """一次「已登录 + 已通过验证」的浏览器会话，验证与采集共用同一个 page/ctx。"""
+
+    def __init__(self, driver, browser, ctx, page, proc, cdp_url: str):
+        self.driver, self.browser, self.ctx, self.page = driver, browser, ctx, page
+        self.proc, self.cdp_url = proc, cdp_url
+
+    def close(self, keep_browser: bool = False) -> None:
+        try:
+            self.driver.stop()
+        except Exception:
+            pass
+        if self.proc and not keep_browser:
+            self.proc.terminate()
+
+
+def ensure_session(
+    cookies: dict[str, str],
+    cdp_url: str = DEFAULT_CDP,
+    headless: bool = False,
+    verify_timeout: int = 300,
+) -> BrowserSession:
+    """保证有一个「已登录 + 已通过平台验证」的 CDP 会话，并原样返回活动会话对象。
+
+    关键点：验证与采集必须在同一个真实浏览器会话里完成；把验证后的 Cookie 复制到独立
+    HTTP 会话、或在验证后断开再重连 CDP，都会让请求脱离验证态而触发风控。
+    因此这里只在浏览器内注入/求解，并把 page/ctx 交给采集函数复用。
+    """
+    if sync_playwright is None:
+        raise RuntimeError("需要 playwright: pip install playwright")
+    proc = None
+    if not cdp_alive(cdp_url):
+        port = int(cdp_url.rsplit(":", 1)[-1].split("/")[0]) if ":" in cdp_url else 9222
+        print(f"[session] 启动调试 Chrome（端口 {port}）...", file=sys.stderr)
+        proc = launch_debug_chrome(port, headless)
+    else:
+        print(f"[session] 复用已有调试实例 {cdp_url}", file=sys.stderr)
+
+    ck = [
+        {"name": k, "value": v, "domain": ".zhipin.com", "path": "/",
+         "httpOnly": False, "secure": False, "sameSite": "Lax"}
+        for k, v in cookies.items()
+    ]
+    driver = sync_playwright().start()
+    try:
+        b = driver.chromium.connect_over_cdp(cdp_url)
+        ctx = b.contexts[0]
+        ctx.add_cookies(ck)
+
+        def save_cookies() -> None:
+            CACHED_COOKIES.parent.mkdir(parents=True, exist_ok=True)
+            jar = {c["name"]: c["value"] for c in ctx.cookies(BASE)}
+            CACHED_COOKIES.write_text(json.dumps(jar, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        page = ctx.new_page()
+        page.goto(BASE + CARRIER, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(1200)
+        print(f"[session] 请求载体页 {page.url}", file=sys.stderr)
+
+        def friend_code() -> tuple[int, dict]:
+            txt = page.evaluate(
+                "async(u)=>{const r=await fetch(u,{credentials:'include'});return await r.text()}",
+                BASE + FRIEND_LIST + "?page=1&pageSize=100",
+            )
+            d = json.loads(txt)
+            return d.get("code", -1), d
+
+        for attempt in range(3):
+            code, d = friend_code()
+            if code == 0:
+                save_cookies()
+                print("[session] 会话就绪", file=sys.stderr)
+                return BrowserSession(driver, b, ctx, page, proc, cdp_url)
+            if code == 37:
+                ch = d.get("zpData") or {}
+                if all(ch.get(k) for k in ("seed", "ts", "name")):
+                    print("[session] 求解环境异常校验 ...", file=sys.stderr)
+                    solve_challenge_cdp(ctx, ch)
+                    continue
+            if code in (35, 36):
+                if headless:
+                    raise RuntimeError(
+                        f"平台要求账户验证（code={code}），无头模式无法完成点选；"
+                        "请去掉 --headless 后重跑，在弹出的窗口里完成验证"
+                    )
+                params = {"callbackUrl": BASE + CHAT_PAGE, "appName": "www_zhipin_com_B", "code": code}
+                url = BASE + VERIFY_PAGE + "?" + urlencode(params)
+                vp = ctx.new_page()
+                vp.goto(url, wait_until="domcontentloaded", timeout=60000)
+                print("[session] 已打开验证窗口，请在浏览器中完成点选验证 ...", file=sys.stderr)
+                deadline = time.time() + verify_timeout
+                while time.time() < deadline:
+                    time.sleep(5)
+                    c, _ = friend_code()
+                    if c == 0:
+                        vp.close()
+                        save_cookies()
+                        print("[session] 验证通过", file=sys.stderr)
+                        return BrowserSession(driver, b, ctx, page, proc, cdp_url)
+                vp.close()
+                raise RuntimeError(f"等待人工验证超时（{verify_timeout}s），完成后重跑即可")
+            print(f"[session] 会话列表 code={code} {d.get('message')}", file=sys.stderr)
+            time.sleep(3)
+        raise RuntimeError("会话未就绪，请检查登录态")
+    except Exception:
+        driver.stop()
+        if proc:
+            proc.terminate()
+        raise
+
+
 def solve_challenge_cdp(ctx, challenge: dict) -> bool:
     """CDP 通道：在已连接的浏览器里打开官方校验页，等它写入 __zp_stoken__。"""
     params = {
@@ -265,68 +426,72 @@ def solve_challenge_cdp(ctx, challenge: dict) -> bool:
         page.close()
 
 
+def collect_in_page(page, ctx, delay: float = 2.5) -> list[dict]:
+    """在已就绪的活动页面上下文里发请求（与 ensure_session 共用同一会话）。"""
+    def page_get(path: str, **params) -> dict:
+        url = BASE + path
+        if params:
+            url += "?" + urlencode(params)
+        txt = page.evaluate(
+            "async(u)=>{const r=await fetch(u,{credentials:'include'});return await r.text()}", url
+        )
+        return json.loads(txt)
+
+    friends = page_get(FRIEND_LIST, page=1, pageSize=100)
+    if friends.get("code") != 0:
+        raise RuntimeError(f"会话列表获取失败: code={friends.get('code')} {friends.get('message')}")
+    items = friends["zpData"].get("result", [])
+    print(f"[collect:cdp] 沟通会话 {len(items)} 条", file=sys.stderr)
+
+    seen: set[str] = set()
+    jobs: list[dict] = []
+    for i, f in enumerate(items, 1):
+        sid = f.get("securityId")
+        jid = f.get("encryptJobId")
+        if not sid or not jid or jid in seen:
+            continue
+        seen.add(jid)
+        try:
+            d = page_get(JOB_DETAIL, securityId=sid)
+            for _retry in range(2):
+                if d.get("code") != 37:
+                    break
+                ch = d.get("zpData") or {}
+                if not all(ch.get(k) for k in ("seed", "ts", "name")):
+                    break
+                print(f"[risk] {i}/{len(items)} 触发风控校验，正在求解 ...", file=sys.stderr)
+                if not solve_challenge_cdp(ctx, ch):
+                    break
+                d = page_get(JOB_DETAIL, securityId=sid)
+        except Exception as e:
+            print(f"[warn] {i}/{len(items)} {jid} 请求失败: {e}", file=sys.stderr)
+            continue
+        if d.get("code") != 0:
+            print(f"[warn] {i}/{len(items)} {jid} code={d.get('code')} {d.get('message')}", file=sys.stderr)
+            if d.get("code") in (35, 36):
+                print("[stop] 账户/IP 级风控，需在浏览器中完成平台验证后重跑 --cdp", file=sys.stderr)
+                break
+            continue
+        rec = make_record(f, d["zpData"])
+        jobs.append(rec)
+        print(f"[collect:cdp] {i}/{len(items)} {rec['jobName']} @ {rec['brandName']} ({len(rec['postDescription'])}字)", file=sys.stderr)
+        time.sleep(delay)
+    return jobs
+
+
 def collect_via_cdp(cdp_url: str, delay: float = 2.5) -> list[dict]:
-    """推荐通道：在已登录且已通过安全验证的真实浏览器页面上下文里发请求。"""
+    """独立使用 --cdp 时：连接已有调试实例，找到沟通页后复用 collect_in_page。"""
     if sync_playwright is None:
         raise RuntimeError("需要 playwright 才能使用 --cdp: pip install playwright")
     with sync_playwright() as p:
         b = p.chromium.connect_over_cdp(cdp_url)
         ctx = b.contexts[0]
-        pages = [x for x in ctx.pages if CHAT_PAGE in x.url]
+        pages = [x for x in ctx.pages if CARRIER in x.url]
         page = pages[0] if pages else ctx.new_page()
         if not pages:
-            page.goto(BASE + CHAT_PAGE, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(2500)
-
-        def page_get(path: str, **params) -> dict:
-            url = BASE + path
-            if params:
-                url += "?" + urlencode(params)
-            txt = page.evaluate(
-                "async(u)=>{const r=await fetch(u,{credentials:'include'});return await r.text()}", url
-            )
-            return json.loads(txt)
-
-        friends = page_get(FRIEND_LIST, page=1, pageSize=100)
-        if friends.get("code") != 0:
-            raise RuntimeError(f"会话列表获取失败: code={friends.get('code')} {friends.get('message')}")
-        items = friends["zpData"].get("result", [])
-        print(f"[collect:cdp] 沟通会话 {len(items)} 条", file=sys.stderr)
-
-        seen: set[str] = set()
-        jobs: list[dict] = []
-        for i, f in enumerate(items, 1):
-            sid = f.get("securityId")
-            jid = f.get("encryptJobId")
-            if not sid or not jid or jid in seen:
-                continue
-            seen.add(jid)
-            try:
-                d = page_get(JOB_DETAIL, securityId=sid)
-                for _retry in range(2):
-                    if d.get("code") != 37:
-                        break
-                    ch = d.get("zpData") or {}
-                    if not all(ch.get(k) for k in ("seed", "ts", "name")):
-                        break
-                    print(f"[risk] {i}/{len(items)} 触发风控校验，正在求解 ...", file=sys.stderr)
-                    if not solve_challenge_cdp(ctx, ch):
-                        break
-                    d = page_get(JOB_DETAIL, securityId=sid)
-            except Exception as e:
-                print(f"[warn] {i}/{len(items)} {jid} 请求失败: {e}", file=sys.stderr)
-                continue
-            if d.get("code") != 0:
-                print(f"[warn] {i}/{len(items)} {jid} code={d.get('code')} {d.get('message')}", file=sys.stderr)
-                if d.get("code") in (35, 36):
-                    print("[stop] 账户/IP 级风控，需在浏览器中完成平台验证后重跑 --cdp", file=sys.stderr)
-                    break
-                continue
-            rec = make_record(f, d["zpData"])
-            jobs.append(rec)
-            print(f"[collect:cdp] {i}/{len(items)} {rec['jobName']} @ {rec['brandName']} ({len(rec['postDescription'])}字)", file=sys.stderr)
-            time.sleep(delay)
-        return jobs
+            page.goto(BASE + CARRIER, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(1200)
+        return collect_in_page(page, ctx, delay)
 
 
 def main() -> None:

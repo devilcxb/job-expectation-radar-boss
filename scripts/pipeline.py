@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""一键流水线：环境自检 → 会话自举 → 采集 → 统计 → 报告渲染 → 一致性校验 → 摘要。
+
+    ./run.sh                      # 完整跑一遍（自动起/复用调试 Chrome）
+    ./run.sh --skip-collect       # 离线复现：用已有 jobs.json 重算全部产物
+    ./run.sh --channel http       # 不走调试端口，直接用本机 Chrome Cookie
+    ./run.sh --cdp http://127.0.0.1:9222 --keep-browser
+
+设计要点：验证与采集必须在同一个真实浏览器会话内完成，不导出 Cookie 到独立 HTTP 会话；
+采集结果若比现有数据更少则默认拒绝覆盖，避免风控导致数据回退。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import analyze  # noqa: E402
+import collect  # noqa: E402
+import render  # noqa: E402
+import verify  # noqa: E402
+
+JOBS = ROOT / "data/raw/jobs.json"
+
+
+def step(i: int, n: int, msg: str) -> None:
+    print(f"\n[{i}/{n}] {msg}", flush=True)
+
+
+def preflight(channel: str) -> None:
+    if channel == "cdp" and not Path(collect.CHROME_EXE).exists():
+        raise RuntimeError(f"找不到 Chrome: {collect.CHROME_EXE}；可改用 --channel http")
+    for p in [ROOT / "data/raw/jd-corpus.json", ROOT / "data/raw/resume.md",
+              ROOT / "report/templates", ROOT / "docs/index.html"]:
+        if not p.exists():
+            raise RuntimeError(f"缺少工程文件: {p.relative_to(ROOT)}")
+
+
+def do_collect(a) -> None:
+    if a.cookies_json:
+        cookies = json.loads(Path(a.cookies_json).read_text(encoding="utf-8"))
+    elif collect.CACHED_COOKIES.exists():
+        cookies = json.loads(collect.CACHED_COOKIES.read_text(encoding="utf-8"))
+        print(f"[session] 复用缓存登录态 {collect.CACHED_COOKIES.relative_to(ROOT)}", flush=True)
+    else:
+        cookies = collect.chrome_cookies()
+    print(f"[session] 载入 {len(cookies)} 项登录 Cookie", flush=True)
+    session = None
+    try:
+        if a.channel == "cdp":
+            session = collect.ensure_session(
+                cookies, a.cdp, headless=a.headless, verify_timeout=a.verify_timeout
+            )
+            delay = a.delay if a.delay is not None else 2.5
+            jobs = collect.collect_in_page(session.page, session.ctx, delay)
+        else:
+            delay = a.delay if a.delay is not None else 0.7
+            jobs = collect.collect(cookies, delay)
+    finally:
+        if session:
+            session.close(keep_browser=a.keep_browser)
+            if not a.keep_browser:
+                print("[session] 关闭本轮启动的调试实例", flush=True)
+
+    if not jobs:
+        raise RuntimeError("本轮未采集到任何 JD，已保留原有 jobs.json 不覆盖")
+
+    old = json.loads(JOBS.read_text(encoding="utf-8")) if JOBS.exists() else []
+    if len(jobs) < len(old) and not a.force:
+        print(f"[guard] 本轮 {len(jobs)} 份 < 现有 {len(old)} 份，拒绝覆盖（如需强制用 --force）", flush=True)
+        return
+    JOBS.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[collect] 写出 {len(jobs)} 份 JD -> {JOBS.relative_to(ROOT)}", flush=True)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="岗位期望雷达：一键采集 + 分析 + 报告")
+    ap.add_argument("--cdp", default=collect.DEFAULT_CDP, help="CDP 地址（默认 http://127.0.0.1:9222）")
+    ap.add_argument("--channel", choices=["cdp", "http"], default="cdp", help="采集通道（默认 cdp）")
+    ap.add_argument("--cookies-json", help="明文 Cookie JSON，跳过本机 Chrome 读取")
+    ap.add_argument("--skip-collect", action="store_true", help="跳过采集，用已有 jobs.json 离线复现")
+    ap.add_argument("--delay", type=float, default=None, help="每次请求间隔秒数（cdp 2.5 / http 0.7）")
+    ap.add_argument("--headless", action="store_true", help="无头启动调试 Chrome（无法完成人工点选验证）")
+    ap.add_argument("--keep-browser", action="store_true", help="结束后保留本轮启动的调试实例")
+    ap.add_argument("--verify-timeout", type=int, default=300, help="等待人工验证的秒数（默认 300）")
+    ap.add_argument("--force", action="store_true", help="允许用更少的 JD 覆盖现有数据")
+    ap.add_argument("--no-verify", action="store_true", help="跳过最后的一致性自检")
+    a = ap.parse_args()
+
+    t0 = time.time()
+    n = 3 + (0 if a.skip_collect else 1) + (0 if a.no_verify else 1)
+    try:
+        step(1, n, "环境自检")
+        preflight(a.channel)
+
+        i = 2
+        if not a.skip_collect:
+            step(i, n, "会话自举 + 全量采集")
+            do_collect(a)
+            i += 1
+
+        step(i, n, "统计分析")
+        analyze.main()
+        m = json.loads((ROOT / "data/analysis/metrics.json").read_text(encoding="utf-8"))
+        i += 1
+
+        step(i, n, "生成报告 01 / 02")
+        for p in render.render_all(m):
+            print("[render]", p.relative_to(ROOT), flush=True)
+        i += 1
+
+        if not a.no_verify:
+            step(i, n, "完整性与一致性自检")
+            bad = verify.check()
+            if bad:
+                print("[pipeline] 自检未通过，请查看上方 ✗ 项", file=sys.stderr, flush=True)
+                return 1
+
+        print(f"\n[done] 耗时 {time.time()-t0:.1f}s | 语料 {m['corpus_size']} 份 | "
+              f"实采 JD {m['boss_jd_count']} 份 | 维度 {len(m['dimensions'])} 个")
+        print("[done] 产物：data/raw/jobs.json、data/analysis/metrics.json、docs/data.json、report/01~03", flush=True)
+        return 0
+    except KeyboardInterrupt:
+        print("\n[pipeline] 已中断", file=sys.stderr)
+        return 130
+    except Exception as e:
+        print(f"[pipeline] 失败: {e}", file=sys.stderr, flush=True)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

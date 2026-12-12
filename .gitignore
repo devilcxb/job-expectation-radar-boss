@@ -9,3 +9,4 @@ ck.json
 .scratch/
 node_modules/
 .playwright/
+.runtime/
