@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
+.cookies.json
+ck.json
+*.db
+.scratch/
+node_modules/
+.playwright/
