@@ -160,6 +160,11 @@ def check(root: Path = ROOT) -> list[str]:
         chk((root / t).exists(), "输入模板存在 " + t)
     chk("python3 main.py --init" in rd and "data/raw/resume.md" in rd and "必须" in rd,
         "README 明确提示用户必须提前准备简历")
+    for kw in ["macOS", "Windows", "Linux"]:
+        chk(kw in rd, "README 声明跨平台支持 " + kw)
+    cp = (root / "scripts/collect.py").read_text(encoding="utf-8")
+    for sym in ["sys.platform", "find_chrome", "chrome_user_data_dir", "_dpapi_unprotect", "CookieUnavailable"]:
+        chk(sym in cp, "采集器跨平台实现 " + sym)
     gi = (root / ".gitignore").read_text(encoding="utf-8")
     for rule in ["data/raw/", "data/analysis/", "docs/data.json", "report/0"]:
         chk(rule in gi, ".gitignore 排除运行期产物 " + rule)
@@ -180,7 +185,8 @@ def check(root: Path = ROOT) -> list[str]:
             chk(False, f"非 UTF-8 文本文件 {p.relative_to(root)}")
     text = "\n".join(chunks)
     for legacy in ["cto-cio-expectation-radar", "01-CTO-CIO", "02-简历需补充",
-                   "CTO / CIO 岗位期望雷达", "./run.sh", "scripts/pipeline.py"]:
+                   "CTO / CIO 岗位期望雷达", "./run.sh", "scripts/pipeline.py",
+                   "仅支持 macOS", "CHROME_EXE"]:
         chk(legacy not in text, "无旧命名 " + legacy)
 
     print(f"[verify] PASS {len(ok)}  FAIL {len(bad)}")

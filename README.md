@@ -12,9 +12,15 @@
 
 ## 快速开始
 
+支持 **macOS / Windows / Linux**，需要 Python 3.9+ 与 Chrome 或 Chromium（也支持 Playwright 内置浏览器）。下面命令里的 `python3` 在 Windows 上换成 `python` 或 `py -3`。
+
 ```bash
 git clone <你的仓库地址> && cd job-expectation-radar
+
+# macOS / Linux
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+# Windows（PowerShell）
+python -m venv .venv ; .\.venv\Scripts\python -m pip install -r requirements.txt
 
 python3 main.py --init        # 生成 data/raw/resume.md 模板与可选语料模板
 ```
@@ -28,7 +34,7 @@ make check                     # 只跑完整性与一致性自检
 make preview                   # 本地预览静态可视化页
 ```
 
-前提：macOS + 本机 Chrome 已登录招聘平台 + Python 依赖已安装。首次运行若平台要求点选验证，会在自动打开的浏览器窗口里提示，完成验证后流水线自动继续；验证态缓存在 `.runtime/cookies.json`（gitignored），后续运行直接复用。
+前提：本机 Chrome/Chromium 已登录招聘平台 + Python 依赖已安装。首次运行若平台要求点选验证，会在自动打开的浏览器窗口里提示，完成验证后流水线自动继续；验证态缓存在 `.runtime/cookies.json`（gitignored），后续运行直接复用。**若本机 Cookie 无法自动读取，会在自举的浏览器窗口里等待你登录一次**，登录态随后缓存，全程不需要手工导出 Cookie。Chrome 路径自动探测，也可用 `--chrome-path` 显式指定。
 
 **运行一次之后**才会出现：`data/raw/jobs.json`、`conversations.json`、`deliveries.json`、`data/analysis/metrics.json`、`docs/data.json`、`report/01~03`。这些是本机产物，不会进 Git。
 
@@ -39,6 +45,7 @@ make preview                   # 本地预览静态可视化页
 | `--init` | 关 | 生成 `data/raw/resume.md` 模板与 `data/raw/jd-corpus.json` 示例，不覆盖已有文件，然后退出 |
 | `--channel cdp\|http` | `cdp` | `cdp` 在真实浏览器页面上下文里采集；`http` 直接用本机 Chrome Cookie 发请求 |
 | `--cdp` | `http://127.0.0.1:9222` | 已登录 Chrome 调试实例地址，不存在时自动启动一个独立 profile 的实例 |
+| `--chrome-path` | 自动探测 | 显式指定 Chrome/Chromium 可执行文件（也可用环境变量 `CHROME_PATH`）；未安装 Chrome 时可用 `python -m playwright install chromium` |
 | `--cookies-json` | 无 | 明文 Cookie JSON（`{"zp_at":"...","wt2":"..."}`），优先于缓存与本机读取 |
 | `--skip-collect` | 关 | 跳过采集，离线重算（需要已有 `data/raw/jobs.json`） |
 | `--delay` | `2.5`（CDP）/ `0.7`（HTTP） | 每次请求间隔（秒） |
@@ -56,8 +63,9 @@ make preview                   # 本地预览静态可视化页
 | --- | --- |
 | 一键编排 | 根目录 `main.py` 的 `main()`，按固定顺序串起 5 个阶段，任一步失败即中止并返回非 0；也可 `from main import main` 调用 |
 | 输入初始化 | `main.py --init` 从 `templates/` 生成简历模板与可选语料模板；`preflight()` 强制检查简历，缺失即给出可操作提示 |
-| 浏览器会话自举 | `collect.ensure_session` 检测/启动 9222 调试实例、注入登录态、缓存验证态 Cookie 到 `.runtime/` |
-| 复用本机登录态 | `--cdp` 连接已登录 Chrome 调试实例；或只读解密 macOS Chrome Cookie 库走 `--channel http` |
+| 跨平台浏览器探测 | `collect.find_chrome` 按 macOS/Windows/Linux 候选路径与 `PATH` 定位 Chrome/Chromium，回落到 Playwright 内置浏览器；`--chrome-path` 可覆盖 |
+| 浏览器会话自举 | `collect.ensure_session` 检测/启动 9222 调试实例、注入登录态、缓存验证态 Cookie 到 `.runtime/`；无登录态时打开窗口等待登录 |
+| 复用本机登录态 | `--cdp` 连接已登录 Chrome 调试实例；或只读解密本机 Chrome Cookie 库（macOS Keychain / Windows DPAPI / Linux 明文）走 `--channel http`；或 `--cookies-json` |
 | 风控挑战求解 | `code=37` 打开官方校验页由页面 ABC 脚本生成 `__zp_stoken__`；`code=36` 打开验证窗口等待人工点选；两种通道都支持 |
 | 防数据回退 | 本轮采集数少于现有 `data/raw/jobs.json` 时默认拒绝覆盖；快照条数变少同样保留旧数据 |
 | 批量采集 + 快照 | 遍历沟通会话逐个请求「查看职位」详情，输出 `jobs.json`、`conversations.json`、`deliveries.json`（脱敏） |
@@ -150,7 +158,8 @@ Chrome Cookie / .runtime ─┤  2 会话自举 + collect.py ──► data/raw/
 
 ## 运行环境与限制
 
-- 自动读取 Chrome Cookie 仅支持 macOS（依赖 Keychain 的 `Chrome Safe Storage` 与系统 `openssl`）；其他平台用 `--cookies-json` 或已有的 `--cdp` 实例。
+- 全平台（macOS / Windows / Linux）：Chrome 可执行文件、用户数据目录、Cookie 解密方式均按 `sys.platform` 自动选择——macOS 用 Keychain `Chrome Safe Storage` + AES-CBC（`cryptography`，缺失时回落系统 `openssl`）；Windows 用 `ctypes` 调 DPAPI 解出 `Local State` 里的 AES-GCM 密钥（需 `cryptography`）；Linux 用明文或 `peanuts` PBKDF2 密钥。任一平台都可用 `--cookies-json`、`CHROME_PATH`、`CHROME_USER_DATA_DIR` 覆盖，或直接用已有的 `--cdp` 实例。
+- 若本机 Cookie 解密不可用（例如 Windows 未装 `cryptography`、Chrome 未登录），CDP 通道自动降级为「在自举浏览器里登录一次」并缓存登录态，不阻塞流水线；`--headless` 下无法完成登录/点选，需先提供 Cookie。
 - 新版 Chrome 不允许对默认 profile 开调试端口，因此自举实例使用 `.runtime/chrome-profile` 独立目录，并把解密后的登录态注入其中；用户原有浏览器不受影响。
 - 招聘平台风控：`code=37`（环境异常）自动求解；`code=36`（账户异常）需人工点选验证，流水线会打开窗口并轮询等待（`--verify-timeout`），`--headless` 下无法完成；`code=35`（IP 异常）直接中止。非 0 返回码只记录告警、不伪造数据。
 - **验证与采集必须在同一个真实浏览器会话里完成**：把验证后的 Cookie 复制到独立 HTTP 会话、或验证后断开再重连 CDP，都会让请求脱离验证态而触发风控；因此自举返回的 `page`/`ctx` 直接交给复用采集函数。
@@ -166,11 +175,11 @@ Chrome Cookie / .runtime ─┤  2 会话自举 + collect.py ──► data/raw/
 ## 完整性与一致性自检
 
 ```bash
-make check            # 等价于 python3 scripts/verify.py
+make check            # 等价于 python3 scripts/verify.py；Windows 用 make PY=python check 或直接 python scripts/verify.py
 python3 main.py --skip-collect  # 离线重算后自动跑同一套自检
 ```
 
-`verify.py` 覆盖：根目录 `main.py` 与 `scripts/*.py` 编译、JSON 合法、输入模板存在、README 明确提示必须自备简历、`.gitignore` 排除运行期产物、README 与静态页引用存在、无旧命名残留（旧命名扫描自动跳过 `.venv/`、`.runtime/`、缓存与 IDE 目录，避免把二进制当 UTF-8 读取）。**有运行产物时**追加校验：`metrics.json == docs/data.json`、各计数与原始数据自洽、JD 正文非空、`analyze.py`/`render.py` 重算结果与磁盘文件逐字一致（幂等）、报告无未解析占位符、维度表与正文百分比逐项对上指标、硬门槛口径一致。校验项数随报告引用与维度数量自动增长，运行时会打印 PASS/FAIL 计数。
+`verify.py` 覆盖：根目录 `main.py` 与 `scripts/*.py` 编译、JSON 合法、输入模板存在、README 明确提示必须自备简历、README 声明 macOS/Windows/Linux 三平台、采集器跨平台实现齐备、`.gitignore` 排除运行期产物、README 与静态页引用存在、无旧命名与 Mac 专属硬编码残留（旧命名扫描自动跳过 `.venv/`、`.runtime/`、缓存与 IDE 目录，避免把二进制当 UTF-8 读取）。**有运行产物时**追加校验：`metrics.json == docs/data.json`、各计数与原始数据自洽、JD 正文非空、`analyze.py`/`render.py` 重算结果与磁盘文件逐字一致（幂等）、报告无未解析占位符、维度表与正文百分比逐项对上指标、硬门槛口径一致。校验项数随报告引用与维度数量自动增长，运行时会打印 PASS/FAIL 计数。
 
 ## 上传到 GitHub 与 Pages
 

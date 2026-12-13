@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -62,7 +63,7 @@ def init_inputs() -> None:
     print("[init] 请编辑 data/raw/resume.md 填入你的简历摘录（末尾「信息字段盘点」表必填），再运行 python3 main.py", flush=True)
 
 
-def preflight(channel: str, skip_collect: bool = False) -> None:
+def preflight(channel: str, skip_collect: bool = False, cdp_url: str = collect.DEFAULT_CDP) -> None:
     """运行前检查：必需的用户自备输入、运行期数据与工程文件是否齐备。"""
     if not RESUME.exists():
         raise RuntimeError(
@@ -75,8 +76,13 @@ def preflight(channel: str, skip_collect: bool = False) -> None:
             "--skip-collect 需要已有的 data/raw/jobs.json；"
             "新克隆的仓库请先运行 python3 main.py 完成一次采集"
         )
-    if channel == "cdp" and not Path(collect.CHROME_EXE).exists():
-        raise RuntimeError(f"找不到 Chrome: {collect.CHROME_EXE}；可改用 --channel http")
+    # 已有调试实例可直接复用；需要自举时才要求能定位到 Chrome/Chromium
+    if channel == "cdp" and not collect.cdp_alive(cdp_url) and not collect.find_chrome():
+        raise RuntimeError(
+            "找不到 Chrome/Chromium 且没有可复用的调试实例：请安装 Chrome，"
+            "或用 --chrome-path / CHROME_PATH 指定，或 python -m playwright install chromium；"
+            "也可改用 --channel http"
+        )
     for p in [RESUME_TEMPLATE, CORPUS_TEMPLATE, ROOT / "report/templates", ROOT / "docs/index.html"]:
         if not p.exists():
             raise RuntimeError(f"缺少工程文件: {p.relative_to(ROOT)}")
@@ -90,8 +96,15 @@ def do_collect(a: argparse.Namespace) -> None:
         cookies = json.loads(collect.CACHED_COOKIES.read_text(encoding="utf-8"))
         print(f"[session] 复用缓存登录态 {collect.CACHED_COOKIES.relative_to(ROOT)}", flush=True)
     else:
-        cookies = collect.chrome_cookies()
-    print(f"[session] 载入 {len(cookies)} 项登录 Cookie", flush=True)
+        try:
+            cookies = collect.chrome_cookies()
+        except collect.CookieUnavailable as e:
+            if a.channel != "cdp":
+                raise RuntimeError(f"{e}；HTTP 通道需要显式 Cookie，请改用 --cookies-json 或 --channel cdp") from e
+            print(f"[session] 本机 Cookie 不可读（{e}）；将在调试浏览器中登录", flush=True)
+            cookies = {}
+    print(f"[session] 载入 {len(cookies)} 项登录 Cookie" if cookies
+          else "[session] 无预置登录态，使用浏览器内登录", flush=True)
     session = None
     try:
         if a.channel == "cdp":
@@ -123,6 +136,7 @@ def do_collect(a: argparse.Namespace) -> None:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="岗位期望雷达：一键采集 + 分析 + 报告")
     ap.add_argument("--cdp", default=collect.DEFAULT_CDP, help="CDP 地址（默认 http://127.0.0.1:9222）")
+    ap.add_argument("--chrome-path", help="Chrome/Chromium 可执行文件路径（跨平台，默认自动探测）")
     ap.add_argument("--channel", choices=["cdp", "http"], default="cdp", help="采集通道（默认 cdp）")
     ap.add_argument("--cookies-json", help="明文 Cookie JSON，跳过本机 Chrome 读取")
     ap.add_argument("--skip-collect", action="store_true", help="跳过采集，用已有 jobs.json 离线复现")
@@ -139,6 +153,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """程序主函数：按固定顺序执行 5 个阶段，任一步失败即中止并返回非 0。"""
     a = build_parser().parse_args(argv)
+    if a.chrome_path:
+        os.environ["CHROME_PATH"] = a.chrome_path
     if a.init:
         init_inputs()
         return 0
@@ -146,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     n = 3 + (0 if a.skip_collect else 1) + (0 if a.no_verify else 1)
     try:
         step(1, n, "环境自检")
-        preflight(a.channel, a.skip_collect)
+        preflight(a.channel, a.skip_collect, a.cdp)
 
         i = 2
         if not a.skip_collect:

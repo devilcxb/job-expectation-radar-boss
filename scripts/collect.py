@@ -14,18 +14,17 @@
    在同源静态页（/robots.txt）上下文里发请求。登录态、浏览器指纹与验证状态完全一致。
    不用 /web/geek/chat 作载体：该页前端在风控态下会把自己导航到 about:blank，
    使页面失去同源上下文、fetch 失效。
-   启动调试实例（须用非默认 profile 才能开调试端口）：
-     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \\
-       --remote-debugging-port=9222 --user-data-dir=/path/to/profile --no-first-run
+   启动调试实例（须用非默认 profile 才能开调试端口），Chrome 路径跨平台自动探测：
+     --remote-debugging-port=9222 --user-data-dir=/path/to/profile --no-first-run
 2. 默认 / --cookies-json
    复用本机已登录 Chrome 的 Cookie（只读，不改动浏览器配置）走 requests。
-   macOS 下 Cookie 用 Keychain 里的 "Chrome Safe Storage" 密钥 AES-128-CBC 加密，
-   本脚本用系统 openssl 解密；非 macOS 可用 --cookies-json 直接喂 cookie。
+   Cookie 解密按平台自动选择：macOS Keychain+AES-CBC、Windows DPAPI+AES-GCM、Linux 明文/PBKDF2。
+   任意平台都可用 --cookies-json 直接喂 cookie；无 Cookie 时 CDP 通道会打开浏览器等待登录。
 
 用法
 ----
   python3 scripts/collect.py --cdp http://127.0.0.1:9222 --delay 2.5
-  python3 scripts/collect.py                     # macOS + 已登录 Chrome
+  python3 scripts/collect.py                     # 本机已登录 Chrome（三平台通用）
   python3 scripts/collect.py --cookies-json ck.json
 
 ck.json 格式: {"zp_at": "...", "wt2": "...", "__zp_stoken__": "...", ...}
@@ -63,66 +62,213 @@ VERIFY_PAGE = "/web/passport/zp/verify.html"
 ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "data/raw"   # 运行期数据目录（gitignored，不随仓库分发）
 DEFAULT_CDP = "http://127.0.0.1:9222"
-CHROME_EXE = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 RUNTIME_PROFILE = ROOT / ".runtime" / "chrome-profile"
 CACHED_COOKIES = ROOT / ".runtime" / "cookies.json"
 
-UA = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
+# 平台探测：所有系统级路径/命令都收敛到这里，保证 macOS / Windows / Linux 行为一致
+PLATFORM = "windows" if sys.platform == "win32" else "darwin" if sys.platform == "darwin" else "linux"
+_UA_OS = {
+    "darwin": "Macintosh; Intel Mac OS X 10_15_7",
+    "windows": "Windows NT 10.0; Win64; x64",
+    "linux": "X11; Linux x86_64",
+}
+UA = f"Mozilla/5.0 ({_UA_OS[PLATFORM]}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+_CHROME_CANDIDATES = {
+    "darwin": [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        str(Path.home() / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+    ],
+    "windows": [
+        str(Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Google/Chrome/Application/chrome.exe"),
+        str(Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Google/Chrome/Application/chrome.exe"),
+        str(Path(os.environ.get("LOCALAPPDATA", "")) / "Google/Chrome/Application/chrome.exe"),
+    ],
+    "linux": [
+        "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
+        "/usr/bin/chromium", "/usr/bin/chromium-browser",
+        "/opt/google/chrome/chrome", "/snap/bin/chromium",
+    ],
+}
+_CHROME_COMMANDS = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"]
 
 
-def _openssl_decrypt(key: bytes, blob: bytes) -> bytes:
-    r = subprocess.run(
-        ["openssl", "enc", "-aes-128-cbc", "-d", "-K", key.hex(), "-iv", "00" * 16, "-nopad"],
-        input=blob,
-        capture_output=True,
-        check=True,
-    )
-    raw = r.stdout
+class CookieUnavailable(RuntimeError):
+    """本机 Cookie 无法自动读取：调用方应降级到 --cookies-json 或浏览器内登录。"""
+
+
+def find_chrome() -> str | None:
+    """跨平台查找 Chrome/Chromium；CHROME_PATH 环境变量优先，最后回落到 Playwright 内置浏览器。"""
+    override = os.environ.get("CHROME_PATH", "").strip()
+    if override and Path(override).exists():
+        return override
+    for c in _CHROME_CANDIDATES[PLATFORM]:
+        if c and Path(c).exists():
+            return c
+    for cmd in _CHROME_COMMANDS:
+        try:
+            found = shutil.which(cmd)
+        except Exception:
+            continue
+        if found:
+            return found
+    if sync_playwright is not None:
+        try:
+            with sync_playwright() as p:
+                exe = p.chromium.executable_path
+            if exe and Path(exe).exists():
+                return str(exe)
+        except Exception:
+            pass
+    return None
+
+
+def chrome_user_data_dir() -> Path:
+    """本机 Chrome 用户数据目录（只读定位，不修改）；可用 CHROME_USER_DATA_DIR 覆盖。"""
+    override = os.environ.get("CHROME_USER_DATA_DIR", "").strip()
+    if override:
+        return Path(override)
+    home = Path.home()
+    if PLATFORM == "darwin":
+        return home / "Library/Application Support/Google/Chrome"
+    if PLATFORM == "windows":
+        base = os.environ.get("LOCALAPPDATA") or str(home / "AppData/Local")
+        return Path(base) / "Google/Chrome/User Data"
+    for p in (home / ".config/google-chrome", home / ".config/chromium"):
+        if p.exists():
+            return p
+    return home / ".config/google-chrome"
+
+
+def _find_cookie_db() -> Path | None:
+    root = chrome_user_data_dir()
+    for rel in ("Default/Network/Cookies", "Default/Cookies", "Profile 1/Network/Cookies", "Profile 1/Cookies"):
+        p = root / rel
+        if p.is_file():
+            return p
+    return None
+
+
+def _aes_cbc_decrypt(key: bytes, blob: bytes) -> bytes:
+    """macOS / Linux 老版 Chrome: v10 + AES-128-CBC，IV 全 0，明文前 32 字节域名哈希。"""
+    blob = blob[: len(blob) // 16 * 16]
+    if not blob:
+        return b""
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        dec = Cipher(algorithms.AES(key), modes.CBC(b"\x00" * 16)).decryptor()
+        raw = dec.update(blob) + dec.finalize()
+    except ImportError:
+        r = subprocess.run(
+            ["openssl", "enc", "-aes-128-cbc", "-d", "-K", key.hex(), "-iv", "00" * 16, "-nopad"],
+            input=blob, capture_output=True, check=True,
+        )
+        raw = r.stdout
     pad = raw[-1] if raw else 0
     if 1 <= pad <= 16:
         raw = raw[:-pad]
-    # Chrome 新版在明文前加了 32 字节域名哈希
     return raw[32:] if len(raw) > 32 else raw
 
 
-def chrome_cookies(domain_keyword: str = "zhipin") -> dict[str, str]:
-    """只读地从本机 Chrome 里取出某域名下的 cookie 明文。"""
-    if sys.platform != "darwin":
-        raise RuntimeError("自动读取 Chrome Cookie 仅支持 macOS，请改用 --cookies-json 或 --cdp")
-    profile = Path.home() / "Library/Application Support/Google/Chrome/Default/Cookies"
-    if not profile.exists():
-        raise RuntimeError(f"找不到 Chrome Cookie 文件: {profile}")
-    pwd = subprocess.check_output(
-        ["security", "find-generic-password", "-w", "-s", "Chrome Safe Storage"]
-    ).strip()
-    key = hashlib.pbkdf2_hmac("sha1", pwd, b"saltysalt", 1003, 16)
+def _aes_gcm_decrypt(key: bytes, blob: bytes) -> bytes:
+    """Windows 新版 Chrome: v10/v11 + 12B nonce + ciphertext + 16B tag。"""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    return AESGCM(key).decrypt(blob[:12], blob[12:], None)
 
-    tmp = tempfile.mktemp(suffix=".db")
-    shutil.copy(profile, tmp)  # 复制，避免锁住正在运行的浏览器
+
+def _dpapi_unprotect(blob: bytes) -> bytes:
+    """Windows DPAPI，用 ctypes 调系统 API，无需第三方包。"""
+    import ctypes
+    from ctypes import wintypes
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_ubyte))]
+
+    buf = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
+    src = DATA_BLOB(len(blob), buf)
+    dst = DATA_BLOB()
+    if not ctypes.windll.crypt32.CryptUnprotectData(
+        ctypes.byref(src), None, None, None, None, 0, ctypes.byref(dst)
+    ):
+        raise OSError("CryptUnprotectData 失败")
     try:
-        conn = sqlite3.connect(tmp)
-        rows = conn.execute(
-            "select host_key,name,encrypted_value,path,expires_utc,is_secure,is_httponly "
-            "from cookies where host_key like ?",
-            (f"%{domain_keyword}%",),
-        ).fetchall()
-        conn.close()
+        return bytes(bytearray(dst.pbData[: dst.cbData]))
     finally:
-        os.remove(tmp)
+        ctypes.windll.kernel32.LocalFree(dst.pbData)
+
+
+def _chrome_cookie_key() -> tuple[str, bytes]:
+    """返回 (解密模式, 密钥)；按平台从 Keychain / DPAPI / PBKDF2 取得。"""
+    if PLATFORM == "darwin":
+        pwd = subprocess.check_output(
+            ["security", "find-generic-password", "-w", "-s", "Chrome Safe Storage"]
+        ).strip()
+        return "cbc", hashlib.pbkdf2_hmac("sha1", pwd, b"saltysalt", 1003, 16)
+    if PLATFORM == "windows":
+        local_state = chrome_user_data_dir() / "Local State"
+        if not local_state.is_file():
+            raise CookieUnavailable(f"找不到 Chrome Local State: {local_state}")
+        enc = json.loads(local_state.read_text(encoding="utf-8"))["os_crypt"]["encrypted_key"]
+        import base64
+        raw = base64.b64decode(enc)
+        if raw.startswith(b"DPAPI"):
+            raw = raw[5:]
+        key = _dpapi_unprotect(raw)
+        if len(key) != 32:
+            raise CookieUnavailable("Windows AES-GCM 密钥长度异常")
+        return "gcm", key
+    return "cbc", hashlib.pbkdf2_hmac("sha1", b"peanuts", b"saltysalt", 1, 16)
+
+
+def chrome_cookies(domain_keyword: str = "zhipin") -> dict[str, str]:
+    """只读地从本机 Chrome 取出某域名下的 cookie 明文（macOS / Windows / Linux）。"""
+    db = _find_cookie_db()
+    if db is None:
+        raise CookieUnavailable(
+            f"找不到 Chrome Cookie 库（{chrome_user_data_dir()}）；"
+            "可用 --cookies-json 提供，或在自举的调试浏览器里登录一次"
+        )
+    try:
+        mode, key = _chrome_cookie_key()
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError, ImportError) as e:
+        raise CookieUnavailable(f"无法取得 Chrome Cookie 密钥（{PLATFORM}）: {e}") from e
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td) / "Cookies"
+        try:
+            shutil.copy(db, tmp)  # 复制，避免锁住正在运行的浏览器
+            target = str(tmp)
+            conn = sqlite3.connect(target)
+        except OSError:  # Windows 上文件被独占时退回只读直连
+            conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        try:
+            rows = conn.execute(
+                "select host_key,name,encrypted_value from cookies where host_key like ?",
+                (f"%{domain_keyword}%",),
+            ).fetchall()
+        finally:
+            conn.close()
 
     jar: dict[str, str] = {}
-    for host, name, enc, _path, _exp, _secure, _httponly in rows:
-        if not enc.startswith(b"v10"):
+    for _host, name, enc in rows:
+        if isinstance(enc, str):
+            enc = enc.encode("utf-8")
+        if not enc:
             continue
         try:
-            jar[name] = _openssl_decrypt(key, enc[3:]).decode("utf-8", "replace")
+            if enc.startswith((b"v10", b"v11")):
+                val = (_aes_gcm_decrypt(key, enc[3:]) if mode == "gcm"
+                       else _aes_cbc_decrypt(key, enc[3:])).decode("utf-8", "replace")
+            else:
+                val = enc.decode("utf-8", "replace")  # Linux 明文 Cookie
         except Exception:
             continue
+        if val:
+            jar[name] = val
     if "zp_at" not in jar:
-        raise RuntimeError("Cookie 里没有 zp_at，请先在浏览器登录")
+        raise CookieUnavailable("Cookie 里没有 zp_at，请先在浏览器登录（或用 --cookies-json）")
     return jar
 
 
@@ -243,10 +389,10 @@ def solve_challenge(cookies: dict[str, str], challenge: dict) -> str | None:
          "httpOnly": False, "secure": False, "sameSite": "Lax"}
         for k, v in cookies.items() if k != "__zp_stoken__"
     ]
-    exe = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    exe = find_chrome()
     with sync_playwright() as p:
         kw = {"headless": True, "args": ["--no-sandbox", "--disable-gpu", "--disable-blink-features=AutomationControlled"]}
-        if os.path.exists(exe):
+        if exe:
             kw["executable_path"] = exe
         b = p.chromium.launch(**kw)
         ctx = b.new_context()
@@ -328,11 +474,15 @@ def cdp_alive(url: str, timeout: float = 3.0) -> bool:
 
 def launch_debug_chrome(port: int = 9222, headless: bool = False) -> subprocess.Popen:
     """启动一个独立 profile 的调试实例（新版 Chrome 不允许默认 profile 开调试端口）。"""
-    if not os.path.exists(CHROME_EXE):
-        raise RuntimeError(f"找不到 Chrome: {CHROME_EXE}")
+    exe = find_chrome()
+    if not exe:
+        raise RuntimeError(
+            "找不到 Chrome/Chromium：请安装 Chrome，或用 --chrome-path / CHROME_PATH 指定可执行文件，"
+            "也可执行 python -m playwright install chromium 使用内置浏览器"
+        )
     RUNTIME_PROFILE.mkdir(parents=True, exist_ok=True)
     args = [
-        CHROME_EXE,
+        exe,
         f"--remote-debugging-port={port}",
         f"--user-data-dir={RUNTIME_PROFILE}",
         "--no-first-run", "--no-default-browser-check",
@@ -400,7 +550,8 @@ def ensure_session(
     try:
         b = driver.chromium.connect_over_cdp(cdp_url)
         ctx = b.contexts[0]
-        ctx.add_cookies(ck)
+        if ck:
+            ctx.add_cookies(ck)
 
         def save_cookies() -> None:
             CACHED_COOKIES.parent.mkdir(parents=True, exist_ok=True)
@@ -412,6 +563,19 @@ def ensure_session(
         page.wait_for_timeout(1200)
         print(f"[session] 请求载体页 {page.url}", file=sys.stderr)
 
+        # 跨平台兜底：本机 Cookie 不可读时，在同一个调试浏览器里登录一次，登录态随后缓存
+        login_page = None
+        if not ck:
+            if headless:
+                raise RuntimeError("无本机登录态且为无头模式：请去掉 --headless，或用 --cookies-json 提供 Cookie")
+            login_page = ctx.new_page()
+            try:
+                login_page.goto(BASE + "/", wait_until="domcontentloaded", timeout=60000)
+            except Exception:
+                pass
+            print(f"[session] 未检测到本机登录态，请在打开的浏览器窗口登录（等待 {verify_timeout}s），"
+                  "登录后自动继续并缓存到 .runtime/cookies.json", file=sys.stderr)
+
         def friend_code() -> tuple[int, dict]:
             txt = page.evaluate(
                 "async(u)=>{const r=await fetch(u,{credentials:'include'});return await r.text()}",
@@ -420,19 +584,31 @@ def ensure_session(
             d = json.loads(txt)
             return d.get("code", -1), d
 
-        for attempt in range(3):
+        def ready() -> BrowserSession:
+            save_cookies()
+            if login_page:
+                try:
+                    login_page.close()
+                except Exception:
+                    pass
+            print("[session] 会话就绪", file=sys.stderr)
+            return BrowserSession(driver, b, ctx, page, proc, cdp_url)
+
+        wait = verify_timeout if not ck else 30
+        deadline = time.time() + wait
+        solved = 0
+        while time.time() < deadline:
             code, d = friend_code()
             if code == 0:
-                save_cookies()
-                print("[session] 会话就绪", file=sys.stderr)
-                return BrowserSession(driver, b, ctx, page, proc, cdp_url)
-            if code == 37:
+                return ready()
+            if code == 37 and solved < 3:
                 ch = d.get("zpData") or {}
                 if all(ch.get(k) for k in ("seed", "ts", "name")):
                     print("[session] 求解环境异常校验 ...", file=sys.stderr)
                     solve_challenge_cdp(ctx, ch)
+                    solved += 1
                     continue
-            if code in (35, 36):
+            if code in (35, 36) and ck:
                 if headless:
                     raise RuntimeError(
                         f"平台要求账户验证（code={code}），无头模式无法完成点选；"
@@ -443,20 +619,19 @@ def ensure_session(
                 vp = ctx.new_page()
                 vp.goto(url, wait_until="domcontentloaded", timeout=60000)
                 print("[session] 已打开验证窗口，请在浏览器中完成点选验证 ...", file=sys.stderr)
-                deadline = time.time() + verify_timeout
-                while time.time() < deadline:
+                vd = time.time() + verify_timeout
+                while time.time() < vd:
                     time.sleep(5)
                     c, _ = friend_code()
                     if c == 0:
                         vp.close()
-                        save_cookies()
                         print("[session] 验证通过", file=sys.stderr)
-                        return BrowserSession(driver, b, ctx, page, proc, cdp_url)
+                        return ready()
                 vp.close()
                 raise RuntimeError(f"等待人工验证超时（{verify_timeout}s），完成后重跑即可")
             print(f"[session] 会话列表 code={code} {d.get('message')}", file=sys.stderr)
-            time.sleep(3)
-        raise RuntimeError("会话未就绪，请检查登录态")
+            time.sleep(5 if not ck else 3)
+        raise RuntimeError(f"会话未就绪（等待 {wait}s），请检查登录态或平台验证状态")
     except Exception:
         driver.stop()
         if proc:

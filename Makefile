@@ -1,9 +1,10 @@
 .PHONY: all init check preview
+PY ?= python3
 all:
-	python3 main.py
+	$(PY) main.py
 init:
-	python3 main.py --init
+	$(PY) main.py --init
 check:
-	python3 scripts/verify.py
+	$(PY) scripts/verify.py
 preview:
-	python3 -m http.server 8000 --directory docs
+	$(PY) -m http.server 8000 --directory docs
