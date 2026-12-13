@@ -85,7 +85,11 @@ def preflight(channel: str, skip_collect: bool = False, cdp_url: str = collect.D
         )
     for p in [RESUME_TEMPLATE, CORPUS_TEMPLATE, ROOT / "report/templates", ROOT / "docs/index.html"]:
         if not p.exists():
-            raise RuntimeError(f"缺少工程文件: {p.relative_to(ROOT)}")
+            rel = p.relative_to(ROOT)
+            raise RuntimeError(
+                f"缺少工程文件: {rel}。这些文件随仓库分发，若被清理工具误删，"
+                f"可执行 git checkout HEAD -- {rel} 恢复；从 GitHub 克隆则重新 clone 一次"
+            )
 
 
 def do_collect(a: argparse.Namespace) -> None:
