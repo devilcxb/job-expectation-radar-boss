@@ -10,3 +10,4 @@ ck.json
 node_modules/
 .playwright/
 .runtime/
+.idea/

@@ -167,7 +167,7 @@ make check            # 等价于 python3 scripts/verify.py
 python3 main.py --skip-collect  # 离线重算后自动跑同一套自检
 ```
 
-`verify.py` 覆盖：根目录 `main.py` 与 `scripts/*.py` 编译、全部 JSON 合法、`metrics.json == docs/data.json`、各计数与原始数据自洽、JD 正文非空、`analyze.py`/`render.py` 重算结果与磁盘文件逐字一致（幂等）、报告无未解析占位符、维度表与正文百分比逐项对上指标、硬门槛口径一致、README 与静态页引用存在、无旧命名残留。校验项数随报告引用与维度数量自动增长，运行时会打印 PASS/FAIL 计数。
+`verify.py` 覆盖：根目录 `main.py` 与 `scripts/*.py` 编译（旧命名扫描自动跳过 `.venv/`、`.runtime/`、缓存与 IDE 目录，避免把二进制当 UTF-8 读取）、全部 JSON 合法、`metrics.json == docs/data.json`、各计数与原始数据自洽、JD 正文非空、`analyze.py`/`render.py` 重算结果与磁盘文件逐字一致（幂等）、报告无未解析占位符、维度表与正文百分比逐项对上指标、硬门槛口径一致、README 与静态页引用存在、无旧命名残留。校验项数随报告引用与维度数量自动增长，运行时会打印 PASS/FAIL 计数。
 
 ## 上传到 GitHub 与 Pages
 

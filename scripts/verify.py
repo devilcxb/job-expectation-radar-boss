@@ -3,6 +3,9 @@
 
 检查：脚本可编译、JSON 合法、派生文件同源、计数自洽、报告/模板/指标数字一致、
 README 与静态页引用存在、无旧命名残留。退出码 0 表示全部通过。
+
+旧命名扫描只遍历工程自有文本文件（跳过 .venv/、.runtime/、缓存与 IDE 目录），
+否则虚拟环境里的 Mach-O/ELF 二进制被按 UTF-8 强读会抛 UnicodeDecodeError。
 """
 from __future__ import annotations
 
@@ -20,6 +23,35 @@ import render  # noqa: E402
 
 REPORT = ROOT / "report"
 TPL = REPORT / "templates"
+
+# 旧命名/一致性扫描只遍历工程自有文本文件：虚拟环境、缓存、IDE 配置、
+# 运行期目录里含大量二进制（如 .venv/bin/python、playwright 的 node），
+# 用 UTF-8 强读会抛 UnicodeDecodeError。
+SKIP_DIRS = {
+    ".git", ".runtime", ".venv", "venv", "__pycache__", ".idea", ".github",
+    "node_modules", "site-packages", ".pytest_cache", ".mypy_cache",
+    "dist", "build", ".scratch", ".playwright",
+}
+TEXT_SUFFIXES = {".md", ".py", ".html", ".json", ".txt", ".sh", ".tpl"}
+TEXT_NAMES = {"Makefile", "LICENSE", ".gitignore"}
+MAX_SCAN_BYTES = 2_000_000
+
+
+def iter_project_text_files(root: Path):
+    """产出可安全按 UTF-8 读取的工程文本文件。"""
+    for p in root.rglob("*"):
+        try:
+            if not p.is_file() or p.is_symlink():
+                continue
+            if SKIP_DIRS.intersection(p.relative_to(root).parts[:-1]):
+                continue
+            if p.stat().st_size > MAX_SCAN_BYTES:
+                continue
+            if p.suffix not in TEXT_SUFFIXES and p.name not in TEXT_NAMES:
+                continue
+            yield p
+        except OSError:
+            continue
 
 
 def check(root: Path = ROOT) -> list[str]:
@@ -115,10 +147,15 @@ def check(root: Path = ROOT) -> list[str]:
         chk((root / "docs" / link).exists(), "静态页链接存在 " + link)
 
     # 6. 旧命名残留
-    text = "\n".join(p.read_text(encoding="utf-8") for p in root.rglob("*")
-                     if p.is_file() and ".git" not in p.parts and ".runtime" not in p.parts
-                     and p.name != "verify.py"   # 本文件保存了待检索的旧命名清单
-                     and p.suffix in (".md", ".py", ".html", ".json", ".txt", ".sh", ".tpl", ""))
+    chunks: list[str] = []
+    for p in iter_project_text_files(root):
+        if p.name == "verify.py":   # 本文件保存了待检索的旧命名清单
+            continue
+        try:
+            chunks.append(p.read_text(encoding="utf-8"))
+        except UnicodeDecodeError:
+            chk(False, f"非 UTF-8 文本文件 {p.relative_to(root)}")
+    text = "\n".join(chunks)
     for legacy in ["cto-cio-expectation-radar", "01-CTO-CIO", "02-简历需补充",
                    "CTO / CIO 岗位期望雷达", "./run.sh", "scripts/pipeline.py"]:
         chk(legacy not in text, "无旧命名 " + legacy)
