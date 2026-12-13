@@ -1,6 +1,6 @@
 .PHONY: all check preview
 all:
-	./run.sh
+	python3 main.py
 check:
 	python3 scripts/verify.py
 preview:

@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""一键流水线：环境自检 → 会话自举 → 采集 → 统计 → 报告渲染 → 一致性校验 → 摘要。
+"""job-expectation-radar 主入口：一键采集 → 分析 → 生成报告 → 一致性自检。
 
-    ./run.sh                      # 完整跑一遍（自动起/复用调试 Chrome）
-    ./run.sh --skip-collect       # 离线复现：用已有 jobs.json 重算全部产物
-    ./run.sh --channel http       # 不走调试端口，直接用本机 Chrome Cookie
-    ./run.sh --cdp http://127.0.0.1:9222 --keep-browser
+    python3 main.py                      # 完整跑一遍（自动起/复用调试 Chrome）
+    python3 main.py --skip-collect       # 离线复现：不联网，用已有数据重算全部产物
+    python3 main.py --channel http       # 不走调试端口，直接用本机 Chrome Cookie
+    python3 main.py --cdp http://127.0.0.1:9222 --keep-browser
+
+也可以在其他 Python 代码里直接调用：
+
+    from main import main
+    raise SystemExit(main(["--skip-collect"]))
 
 设计要点：验证与采集必须在同一个真实浏览器会话内完成，不导出 Cookie 到独立 HTTP 会话；
 采集结果若比现有数据更少则默认拒绝覆盖，避免风控导致数据回退。
@@ -17,8 +22,8 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "scripts"))
 import analyze  # noqa: E402
 import collect  # noqa: E402
 import render  # noqa: E402
@@ -32,6 +37,7 @@ def step(i: int, n: int, msg: str) -> None:
 
 
 def preflight(channel: str) -> None:
+    """运行前检查：浏览器可执行文件与工程输入文件是否齐备。"""
     if channel == "cdp" and not Path(collect.CHROME_EXE).exists():
         raise RuntimeError(f"找不到 Chrome: {collect.CHROME_EXE}；可改用 --channel http")
     for p in [ROOT / "data/raw/jd-corpus.json", ROOT / "data/raw/resume.md",
@@ -40,7 +46,8 @@ def preflight(channel: str) -> None:
             raise RuntimeError(f"缺少工程文件: {p.relative_to(ROOT)}")
 
 
-def do_collect(a) -> None:
+def do_collect(a: argparse.Namespace) -> None:
+    """阶段 2：会话自举 + 全量采集（验证与采集共用同一活动会话）。"""
     if a.cookies_json:
         cookies = json.loads(Path(a.cookies_json).read_text(encoding="utf-8"))
     elif collect.CACHED_COOKIES.exists():
@@ -77,7 +84,7 @@ def do_collect(a) -> None:
     print(f"[collect] 写出 {len(jobs)} 份 JD -> {JOBS.relative_to(ROOT)}", flush=True)
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="岗位期望雷达：一键采集 + 分析 + 报告")
     ap.add_argument("--cdp", default=collect.DEFAULT_CDP, help="CDP 地址（默认 http://127.0.0.1:9222）")
     ap.add_argument("--channel", choices=["cdp", "http"], default="cdp", help="采集通道（默认 cdp）")
@@ -89,8 +96,12 @@ def main() -> int:
     ap.add_argument("--verify-timeout", type=int, default=300, help="等待人工验证的秒数（默认 300）")
     ap.add_argument("--force", action="store_true", help="允许用更少的 JD 覆盖现有数据")
     ap.add_argument("--no-verify", action="store_true", help="跳过最后的一致性自检")
-    a = ap.parse_args()
+    return ap
 
+
+def main(argv: list[str] | None = None) -> int:
+    """程序主函数：按固定顺序执行 5 个阶段，任一步失败即中止并返回非 0。"""
+    a = build_parser().parse_args(argv)
     t0 = time.time()
     n = 3 + (0 if a.skip_collect else 1) + (0 if a.no_verify else 1)
     try:
@@ -117,7 +128,7 @@ def main() -> int:
             step(i, n, "完整性与一致性自检")
             bad = verify.check()
             if bad:
-                print("[pipeline] 自检未通过，请查看上方 ✗ 项", file=sys.stderr, flush=True)
+                print("[main] 自检未通过，请查看上方 ✗ 项", file=sys.stderr, flush=True)
                 return 1
 
         print(f"\n[done] 耗时 {time.time()-t0:.1f}s | 语料 {m['corpus_size']} 份 | "
@@ -125,10 +136,10 @@ def main() -> int:
         print("[done] 产物：data/raw/jobs.json、data/analysis/metrics.json、docs/data.json、report/01~03", flush=True)
         return 0
     except KeyboardInterrupt:
-        print("\n[pipeline] 已中断", file=sys.stderr)
+        print("\n[main] 已中断", file=sys.stderr)
         return 130
     except Exception as e:
-        print(f"[pipeline] 失败: {e}", file=sys.stderr, flush=True)
+        print(f"[main] 失败: {e}", file=sys.stderr, flush=True)
         return 1
 
 

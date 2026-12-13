@@ -29,8 +29,8 @@ def check(root: Path = ROOT) -> list[str]:
     def chk(cond: bool, msg: str) -> None:
         (ok if cond else bad).append(msg)
 
-    # 1. 脚本编译
-    scripts = sorted((root / "scripts").glob("*.py"))
+    # 1. 脚本编译（含根目录主入口）
+    scripts = [root / "main.py"] + sorted((root / "scripts").glob("*.py"))
     for f in scripts:
         try:
             py_compile.compile(str(f), doraise=True)
@@ -106,7 +106,8 @@ def check(root: Path = ROOT) -> list[str]:
     rd = (root / "README.md").read_text(encoding="utf-8")
     refs = {r for r in re.findall(r"`((?:data|scripts|report|docs)/[^`\s]+?\.(?:py|json|md|html|tpl))`", rd)
             if "*" not in r}
-    refs.add("run.sh")
+    refs.add("main.py")
+    chk((root / "main.py").exists(), "根目录主入口 main.py 存在")
     for r in refs:
         chk((root / r).exists(), "README 引用存在 " + r)
     h = (root / "docs/index.html").read_text(encoding="utf-8")
@@ -118,7 +119,8 @@ def check(root: Path = ROOT) -> list[str]:
                      if p.is_file() and ".git" not in p.parts and ".runtime" not in p.parts
                      and p.name != "verify.py"   # 本文件保存了待检索的旧命名清单
                      and p.suffix in (".md", ".py", ".html", ".json", ".txt", ".sh", ".tpl", ""))
-    for legacy in ["cto-cio-expectation-radar", "01-CTO-CIO", "02-简历需补充", "CTO / CIO 岗位期望雷达"]:
+    for legacy in ["cto-cio-expectation-radar", "01-CTO-CIO", "02-简历需补充",
+                   "CTO / CIO 岗位期望雷达", "./run.sh", "scripts/pipeline.py"]:
         chk(legacy not in text, "无旧命名 " + legacy)
 
     print(f"[verify] PASS {len(ok)}  FAIL {len(bad)}")

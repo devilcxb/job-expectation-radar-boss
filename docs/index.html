@@ -68,7 +68,7 @@
     <p class="sub">把招聘平台上「沟通 → 查看职位」的岗位描述批量采集下来，归纳成期望维度、高频关键词与硬性门槛，再对照一份简历，输出「简历还缺哪些信息字段」。只做信息对照，不做能力判断。</p>
     <div class="badges">
       <span class="badge">JD 批量采集</span><span class="badge">维度 / 关键词 / 门槛统计</span>
-      <span class="badge">信息字段缺口</span><span class="badge">一键运行 · ./run.sh</span>
+      <span class="badge">信息字段缺口</span><span class="badge">一键运行 · python3 main.py</span>
     </div>
   </header>
 
@@ -112,7 +112,7 @@
     </p>
   </section>
 
-  <footer>Job Expectation Radar · MIT · 一键运行 ./run.sh · 数据由 scripts/analyze.py 生成</footer>
+  <footer>Job Expectation Radar · MIT · 一键运行 python3 main.py · 数据由 scripts/analyze.py 生成</footer>
 </div>
 <script>
 fetch('./data.json').then(r=>r.json()).then(m=>{
