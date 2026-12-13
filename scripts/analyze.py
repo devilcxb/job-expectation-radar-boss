@@ -194,7 +194,9 @@ def analyze() -> dict:
         "delivery_salaries": salaries,
         "dimensions": dimensions,
         "keywords": [{"word": k, "count": v, "ratio": round(v / n * 100, 1)} for k, v in kw_counter.most_common()],
-        "thresholds": [{"name": k, "count": v, "examples": threshold_examples[k]} for k, v in threshold_hits.most_common()],
+        # 门槛清单固定为配置全集（0 命中也保留），保证报告模板里的 {{TH:...}} 始终有数据
+        "thresholds": [{"name": k, "count": threshold_hits.get(k, 0), "examples": threshold_examples[k]}
+                       for k in sorted(THRESHOLDS, key=lambda k: -threshold_hits.get(k, 0))],
         "resume_fields": resume_fields(),
         "sources": [{"id": j["id"], "title": j["title"], "salary": j.get("salary", ""),
                      "industry": j.get("industry", ""), "source": j.get("source", "")} for j in corpus],

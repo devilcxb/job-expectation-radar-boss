@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -164,6 +165,10 @@ def render(text: str, ctx: dict[str, str]) -> str:
     def sub(mo: re.Match) -> str:
         key = mo.group(1)
         if key not in ctx:
+            # 门槛「0 命中」是合法数据；即使模板新增了配置外的门槛名也不让整条流水线中断
+            if key.startswith("TH:"):
+                print(f"[render] 门槛未在指标中出现，按 0 命中处理: {key}", file=sys.stderr)
+                return "0"
             raise KeyError(f"模板占位符无对应数据: {{{{{key}}}}}")
         return ctx[key]
     return re.sub(r"\{\{([^{}]+)\}\}", sub, text)

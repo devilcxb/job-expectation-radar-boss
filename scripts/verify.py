@@ -82,9 +82,12 @@ def check(root: Path = ROOT) -> list[str]:
         except Exception as e:
             chk(False, f"{Path(f).relative_to(root)} JSON 错误: {e}")
 
+    # jd-corpus.json 是可选外部语料，不能作为启用一致性检查的前提；
+    # 三份报告是渲染结果，必须齐全才能逐字比对。
     has_artifacts = all((root / f).exists() for f in [
         "data/analysis/metrics.json", "docs/data.json", "data/raw/jobs.json",
-        "data/raw/jd-corpus.json", "report/03-数据指标.md",
+        "report/01-岗位期望图谱.md", "report/02-简历信息缺口清单.md",
+        "report/03-数据指标.md",
     ])
     if has_artifacts:
         m = json.loads((root / "data/analysis/metrics.json").read_text(encoding="utf-8"))
