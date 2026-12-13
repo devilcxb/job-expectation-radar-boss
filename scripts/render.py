@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TPL = ROOT / "report" / "templates"
 REPORT = ROOT / "report"
 RAW = ROOT / "data" / "raw"
+SITE_TPL = ROOT / "templates" / "site.html.tpl"   # 随仓库分发的静态页模板
+SITE_OUT = ROOT / "docs" / "index.html"           # 运行期生成，不随仓库分发
 
 # 编辑性内容：维度 -> 招聘方真正在问的问题
 QUESTIONS: dict[str, str] = {
@@ -174,6 +176,18 @@ def render(text: str, ctx: dict[str, str]) -> str:
     return re.sub(r"\{\{([^{}]+)\}\}", sub, text)
 
 
+def site_text() -> str:
+    """静态可视化页内容：由随仓库分发的模板生成，页面运行时再 fetch ./data.json。"""
+    return SITE_TPL.read_text(encoding="utf-8")
+
+
+def render_site() -> Path:
+    """把模板渲染成 docs/index.html（运行期产物，gitignored）。"""
+    SITE_OUT.parent.mkdir(parents=True, exist_ok=True)
+    SITE_OUT.write_text(site_text(), encoding="utf-8")
+    return SITE_OUT
+
+
 def render_all(m: dict) -> list[Path]:
     ctx = context(m)
     files = [
@@ -186,6 +200,7 @@ def render_all(m: dict) -> list[Path]:
         out = REPORT / name
         out.write_text(render(text, ctx), encoding="utf-8")
         written.append(out)
+    written.append(render_site())
     return written
 
 

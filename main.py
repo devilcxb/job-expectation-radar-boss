@@ -41,7 +41,7 @@ CORPUS_TEMPLATE = ROOT / "templates/jd-corpus.example.json"
 RUNTIME_FILES = [
     "data/raw/jobs.json", "data/raw/conversations.json", "data/raw/deliveries.json",
     "data/raw/jd-corpus.json", "data/raw/resume.md", "data/raw/screenshot-observation.md",
-    "data/analysis/metrics.json", "docs/data.json",
+    "data/analysis/metrics.json", "docs/data.json", "docs/index.html",
     "report/01-岗位期望图谱.md", "report/02-简历信息缺口清单.md", "report/03-数据指标.md",
 ]
 
@@ -83,13 +83,10 @@ def preflight(channel: str, skip_collect: bool = False, cdp_url: str = collect.D
             "或用 --chrome-path / CHROME_PATH 指定，或 python -m playwright install chromium；"
             "也可改用 --channel http"
         )
-    for p in [RESUME_TEMPLATE, CORPUS_TEMPLATE, ROOT / "report/templates", ROOT / "docs/index.html"]:
+    for p in [RESUME_TEMPLATE, CORPUS_TEMPLATE, ROOT / "templates/site.html.tpl",
+              ROOT / "report/templates"]:
         if not p.exists():
-            rel = p.relative_to(ROOT)
-            raise RuntimeError(
-                f"缺少工程文件: {rel}。这些文件随仓库分发，若被清理工具误删，"
-                f"可执行 git checkout HEAD -- {rel} 恢复；从 GitHub 克隆则重新 clone 一次"
-            )
+            raise RuntimeError(f"缺少工程文件: {p.relative_to(ROOT)}")
 
 
 def do_collect(a: argparse.Namespace) -> None:
@@ -179,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
         m = json.loads((ROOT / "data/analysis/metrics.json").read_text(encoding="utf-8"))
         i += 1
 
-        step(i, n, "生成报告 01 / 02")
+        step(i, n, "生成报告 01 / 02 与静态可视化页")
         for p in render.render_all(m):
             print("[render]", p.relative_to(ROOT), flush=True)
         i += 1

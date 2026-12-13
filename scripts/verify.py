@@ -87,7 +87,7 @@ def check(root: Path = ROOT) -> list[str]:
     has_artifacts = all((root / f).exists() for f in [
         "data/analysis/metrics.json", "docs/data.json", "data/raw/jobs.json",
         "report/01-岗位期望图谱.md", "report/02-简历信息缺口清单.md",
-        "report/03-数据指标.md",
+        "report/03-数据指标.md", "docs/index.html",
     ])
     if has_artifacts:
         m = json.loads((root / "data/analysis/metrics.json").read_text(encoding="utf-8"))
@@ -118,6 +118,9 @@ def check(root: Path = ROOT) -> list[str]:
             if (TPL / tpl_name).exists():
                 expected = render.render((TPL / tpl_name).read_text(encoding="utf-8"), ctx)
                 chk((REPORT / out_name).read_text(encoding="utf-8") == expected, "报告 " + out_name + " 与模板渲染一致")
+        chk((root / "docs/index.html").read_text(encoding="utf-8")
+            == (root / "templates/site.html.tpl").read_text(encoding="utf-8"),
+            "静态页由 templates/site.html.tpl 自动生成且一致")
 
         r1 = (REPORT / "01-岗位期望图谱.md").read_text(encoding="utf-8")
         r2 = (REPORT / "02-简历信息缺口清单.md").read_text(encoding="utf-8")
@@ -154,13 +157,13 @@ def check(root: Path = ROOT) -> list[str]:
             if "*" not in r}
     refs.add("main.py")
     chk((root / "main.py").exists(), "根目录主入口 main.py 存在")
-    runtime_prefixes = ("data/raw/", "data/analysis/", "docs/data.json", "report/0")
+    optional = ("data/raw/", "data/analysis/", "docs/data.json", "report/0", "docs/index.html")
     for r in refs:
-        if r.startswith(runtime_prefixes):
+        if r.startswith(optional):
             continue   # 运行期产物，新克隆时不存在
         chk((root / r).exists(), "README 引用存在 " + r)
-    for t in ["templates/resume.example.md", "templates/jd-corpus.example.json"]:
-        chk((root / t).exists(), "输入模板存在 " + t)
+    for t in ["templates/resume.example.md", "templates/jd-corpus.example.json", "templates/site.html.tpl"]:
+        chk((root / t).exists(), "模板存在 " + t)
     chk("python3 main.py --init" in rd and "data/raw/resume.md" in rd and "必须" in rd,
         "README 明确提示用户必须提前准备简历")
     for kw in ["macOS", "Windows", "Linux"]:
@@ -169,13 +172,17 @@ def check(root: Path = ROOT) -> list[str]:
     for sym in ["sys.platform", "find_chrome", "chrome_user_data_dir", "_dpapi_unprotect", "CookieUnavailable"]:
         chk(sym in cp, "采集器跨平台实现 " + sym)
     gi = (root / ".gitignore").read_text(encoding="utf-8")
-    for rule in ["data/raw/", "data/analysis/", "docs/data.json", "report/0"]:
+    for rule in ["data/raw/", "data/analysis/", "docs/data.json", "docs/index.html", "report/0"]:
         chk(rule in gi, ".gitignore 排除运行期产物 " + rule)
-    h = (root / "docs/index.html").read_text(encoding="utf-8")
-    for link in re.findall(r'href="(\.\./report/[^"]+)"', h):
-        if link.startswith("../report/0"):
-            continue   # 指向运行期生成的报告，新克隆时不存在
-        chk((root / "docs" / link).exists(), "静态页链接存在 " + link)
+    hp = root / "docs/index.html"
+    if hp.exists():
+        h = hp.read_text(encoding="utf-8")
+        for link in re.findall(r'href="(\.\./report/[^"]+)"', h):
+            if link.startswith("../report/0"):
+                continue   # 指向运行期生成的报告，新克隆时不存在
+            chk((root / "docs" / link).exists(), "静态页链接存在 " + link)
+    else:
+        print("[verify] 运行期产物 docs/index.html 尚未生成，跳过静态页链接检查")
 
     # 6. 旧命名残留
     chunks: list[str] = []

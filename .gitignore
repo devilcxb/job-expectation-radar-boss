@@ -16,4 +16,5 @@ node_modules/
 data/raw/
 data/analysis/
 docs/data.json
+docs/index.html
 report/0*.md
