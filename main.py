@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """job-expectation-radar 主入口：一键采集 → 分析 → 生成报告 → 一致性自检。
 
+    python3 main.py --init               # 首次使用：生成 data/raw/resume.md 模板
+    # 必须先把简历整理进 data/raw/resume.md，再运行：
     python3 main.py                      # 完整跑一遍（自动起/复用调试 Chrome）
     python3 main.py --skip-collect       # 离线复现：不联网，用已有数据重算全部产物
     python3 main.py --channel http       # 不走调试端口，直接用本机 Chrome Cookie
@@ -30,18 +32,52 @@ import render  # noqa: E402
 import verify  # noqa: E402
 
 JOBS = ROOT / "data/raw/jobs.json"
+RESUME = ROOT / "data/raw/resume.md"
+RESUME_TEMPLATE = ROOT / "templates/resume.example.md"
+CORPUS_TEMPLATE = ROOT / "templates/jd-corpus.example.json"
+
+# 不随仓库分发的运行期产物 / 用户自备输入
+RUNTIME_FILES = [
+    "data/raw/jobs.json", "data/raw/conversations.json", "data/raw/deliveries.json",
+    "data/raw/jd-corpus.json", "data/raw/resume.md", "data/raw/screenshot-observation.md",
+    "data/analysis/metrics.json", "docs/data.json",
+    "report/01-岗位期望图谱.md", "report/02-简历信息缺口清单.md", "report/03-数据指标.md",
+]
 
 
 def step(i: int, n: int, msg: str) -> None:
     print(f"\n[{i}/{n}] {msg}", flush=True)
 
 
-def preflight(channel: str) -> None:
-    """运行前检查：浏览器可执行文件与工程输入文件是否齐备。"""
+def init_inputs() -> None:
+    """生成运行期输入目录与简历模板（不覆盖已存在的文件）。"""
+    raw = ROOT / "data/raw"
+    raw.mkdir(parents=True, exist_ok=True)
+    for src, dst in [(RESUME_TEMPLATE, RESUME), (CORPUS_TEMPLATE, raw / "jd-corpus.json")]:
+        if dst.exists():
+            print(f"[init] 已存在，跳过：{dst.relative_to(ROOT)}", flush=True)
+            continue
+        dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        print(f"[init] 已生成：{dst.relative_to(ROOT)}", flush=True)
+    print("[init] 请编辑 data/raw/resume.md 填入你的简历摘录（末尾「信息字段盘点」表必填），再运行 python3 main.py", flush=True)
+
+
+def preflight(channel: str, skip_collect: bool = False) -> None:
+    """运行前检查：必需的用户自备输入、运行期数据与工程文件是否齐备。"""
+    if not RESUME.exists():
+        raise RuntimeError(
+            "缺少必需输入 data/raw/resume.md（简历结构化摘录，仓库不附带个人信息）。\n"
+            "  先执行：python3 main.py --init\n"
+            "  再编辑：data/raw/resume.md（末尾「信息字段盘点」表必填）"
+        )
+    if skip_collect and not JOBS.exists():
+        raise RuntimeError(
+            "--skip-collect 需要已有的 data/raw/jobs.json；"
+            "新克隆的仓库请先运行 python3 main.py 完成一次采集"
+        )
     if channel == "cdp" and not Path(collect.CHROME_EXE).exists():
         raise RuntimeError(f"找不到 Chrome: {collect.CHROME_EXE}；可改用 --channel http")
-    for p in [ROOT / "data/raw/jd-corpus.json", ROOT / "data/raw/resume.md",
-              ROOT / "report/templates", ROOT / "docs/index.html"]:
+    for p in [RESUME_TEMPLATE, CORPUS_TEMPLATE, ROOT / "report/templates", ROOT / "docs/index.html"]:
         if not p.exists():
             raise RuntimeError(f"缺少工程文件: {p.relative_to(ROOT)}")
 
@@ -96,17 +132,21 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--verify-timeout", type=int, default=300, help="等待人工验证的秒数（默认 300）")
     ap.add_argument("--force", action="store_true", help="允许用更少的 JD 覆盖现有数据")
     ap.add_argument("--no-verify", action="store_true", help="跳过最后的一致性自检")
+    ap.add_argument("--init", action="store_true", help="生成 data/raw/resume.md 模板与可选语料模板后退出")
     return ap
 
 
 def main(argv: list[str] | None = None) -> int:
     """程序主函数：按固定顺序执行 5 个阶段，任一步失败即中止并返回非 0。"""
     a = build_parser().parse_args(argv)
+    if a.init:
+        init_inputs()
+        return 0
     t0 = time.time()
     n = 3 + (0 if a.skip_collect else 1) + (0 if a.no_verify else 1)
     try:
         step(1, n, "环境自检")
-        preflight(a.channel)
+        preflight(a.channel, a.skip_collect)
 
         i = 2
         if not a.skip_collect:

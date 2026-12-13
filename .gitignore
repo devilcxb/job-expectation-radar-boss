@@ -11,3 +11,9 @@ node_modules/
 .playwright/
 .runtime/
 .idea/
+
+# 运行期数据与用户自备简历（不随仓库分发）
+data/raw/
+data/analysis/
+docs/data.json
+report/0*.md

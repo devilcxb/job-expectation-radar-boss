@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """把 JD 语料 + BOSS 沟通/投递快照，提炼成「岗位期望」结构化指标。
 
-输入（全部在 data/raw/ 下，纯文本，可复核）：
-  jd-corpus.json       公开 JD 语料（人工摘录的任职要求原句，带来源链接）
-  conversations.json   BOSS直聘「沟通」页会话快照（脱敏）
-  deliveries.json      投递卡片快照（脱敏）
-  jobs.json            采集器抓到的职位详情（含 postDescription）
-  resume.md            简历结构化摘录（脱敏）
+输入（全部在 data/raw/ 下，均为运行期产物或用户自备，不随仓库分发）：
+  resume.md            【必需，用户自备】简历结构化摘录 + 末尾「信息字段盘点」表
+  jobs.json            【运行期生成】采集器抓到的职位详情（含 postDescription）
+  conversations.json   【运行期生成】沟通会话快照（脱敏）
+  deliveries.json      【运行期生成】投递卡片快照（脱敏）
+  jd-corpus.json       【可选，用户自备】外部公开 JD 语料（带来源链接）
 
 输出：
   data/analysis/metrics.json   维度频次、关键词频次、硬门槛、样本画像
@@ -75,6 +75,26 @@ RESUME_FIELDS: dict[str, bool] = {
     "流程体系术语（IPD/LTC/ISC）": True,
 }
 
+# 维度 -> 简历盘点表里相关的信息字段（供报告 03 生成「字段覆盖」提示，可按需扩展）
+DIM_FIELD_MAP: dict[str, list[str]] = {
+    "战略与顶层设计": ["3-5 年技术/数字化路线图"],
+    "业务与经营结果": ["量化经营/成本结果", "商业化/营收/客户增长"],
+    "企业级系统与集成": ["ERP/MES/PLM 等企业核心系统清单", "技术架构与平台"],
+    "数据与 AI 工程化": ["AI 工程化细节（RAG/Agent/推理成本/评测）", "AI / 数字化产品"],
+    "商业化与产品化": ["商业化/营收/客户增长", "AI 商业化收入或 Agent 落地数量"],
+    "组织与团队": ["团队规模/汇报关系", "组织与治理机制"],
+    "流程与组织变革": ["流程体系术语（IPD/LTC/ISC）"],
+    "安全合规与治理": ["数据治理/安全合规体系"],
+    "架构与技术判断": ["技术架构与平台"],
+    "行业纵深与出海": ["行业/业务域知识", "国际化/海外业务"],
+    "资本与治理视角": ["资本/融资/上市/IPO", "董事会/高管层治理视角"],
+    "个人特质与领导力": ["对外交流/行业影响", "董事会/高管层治理视角"],
+}
+
+# 简历盘点表第二列的状态取值（模板/用户可自行增删字段行）
+PRESENT_MARKS = {"有", "✅", "是", "Y", "yes"}
+ABSENT_MARKS = {"未见", "未见明确字段", "无", "❌", "否", "N", "no", "—", "-"}
+
 TOP_KEYWORDS = [
     "AI", "数字化", "战略", "数据", "团队", "业务", "架构", "转型", "技术", "大模型",
     "落地", "管理", "ROI", "ERP", "中台", "商业化", "合规", "流程", "系统集成",
@@ -85,6 +105,30 @@ TOP_KEYWORDS = [
 def load(name: str):
     p = RAW / name
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+
+
+def resume_fields() -> list[dict]:
+    """从用户自备的 resume.md 末尾「信息字段盘点」表读字段覆盖情况。
+
+    没有表格时回退到 RESUME_FIELDS 配置，保证新仓库/新简历也能跑出同结构产物。
+    """
+    p = RAW / "resume.md"
+    fallback = [{"field": k, "present": v} for k, v in RESUME_FIELDS.items()]
+    if not p.exists():
+        return fallback
+    out: list[dict] = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|", line)
+        if not m:
+            continue
+        field, mark = m.group(1).strip(), m.group(2).strip()
+        if field in ("信息类别", "字段", "---", "") or mark in ("简历中是否出现", "是否出现", "---"):
+            continue
+        if mark in PRESENT_MARKS:
+            out.append({"field": field, "present": True})
+        elif mark in ABSENT_MARKS:
+            out.append({"field": field, "present": False})
+    return out or fallback
 
 
 def analyze() -> dict:
@@ -151,7 +195,7 @@ def analyze() -> dict:
         "dimensions": dimensions,
         "keywords": [{"word": k, "count": v, "ratio": round(v / n * 100, 1)} for k, v in kw_counter.most_common()],
         "thresholds": [{"name": k, "count": v, "examples": threshold_examples[k]} for k, v in threshold_hits.most_common()],
-        "resume_fields": [{"field": k, "present": v} for k, v in RESUME_FIELDS.items()],
+        "resume_fields": resume_fields(),
         "sources": [{"id": j["id"], "title": j["title"], "salary": j.get("salary", ""),
                      "industry": j.get("industry", ""), "source": j.get("source", "")} for j in corpus],
     }
@@ -164,22 +208,18 @@ def write_report(m: dict) -> str:
              f"- 投递卡片：**{m['delivery_count']}** 条，薪资 {', '.join(m['delivery_salaries']) or '—'}", "",
              "## 一、期望维度命中频次", "",
              "| 维度 | 命中 JD 数 | 占比 | 简历是否已有对应信息字段 |", "| --- | ---: | ---: | --- |"]
-    dim_resume = {
-        "战略与顶层设计": "❌ 缺 3-5 年路线图/规划字段",
-        "业务与经营结果": "⚠️ 有降本数字，缺营收/利润口径",
-        "企业级系统与集成": "⚠️ 有平台/中台，缺 ERP/MES/PLM 等系统清单",
-        "数据与 AI 工程化": "⚠️ 有 AI 产品，缺数据治理与 AI 工程细节",
-        "商业化与产品化": "❌ 缺商业化收入/计费口径",
-        "组织与团队": "✅ 团队规模、0-1 搭建、梯队齐全",
-        "流程与组织变革": "✅ LTC、流程重塑、组织变革",
-        "安全合规与治理": "❌ 仅「合规性建设」一词",
-        "架构与技术判断": "✅ 4A企业架构、PaaS、多云协同、统一认证",
-        "行业纵深与出海": "⚠️ 有行业背景，缺出海/全球化字段",
-        "资本与治理视角": "❌ 缺上市公司/信息披露/技术尽调",
-        "个人特质与领导力": "⚠️ 有对外交流，缺向上管理/高层博弈表述",
-    }
+    # 按维度提示简历字段覆盖情况，内容完全由用户自备的 resume.md 盘点表驱动
+    field_present = {f["field"]: f["present"] for f in m["resume_fields"]}
+
+    def dim_resume(name: str) -> str:
+        fs = DIM_FIELD_MAP.get(name, [])
+        if not fs:
+            return "—"
+        have = sum(1 for f in fs if field_present.get(f, False))
+        return f"字段覆盖 {have}/{len(fs)}"
+
     for d in m["dimensions"]:
-        lines.append(f"| {d['name']} | {d['count']} | {d['ratio']}% | {dim_resume.get(d['name'],'—')} |")
+        lines.append(f"| {d['name']} | {d['count']} | {d['ratio']}% | {dim_resume(d['name'])} |")
     lines += ["", "## 二、高频关键词（按命中 JD 数）", "", "| 关键词 | 命中 JD 数 | 占比 |", "| --- | ---: | ---: |"]
     for k in m["keywords"][:30]:
         lines.append(f"| {k['word']} | {k['count']} | {k['ratio']}% |")

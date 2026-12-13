@@ -55,11 +55,13 @@ except ImportError:  # 只有 --cdp 或遇到风控校验时才需要
 BASE = "https://www.zhipin.com"
 FRIEND_LIST = "/wapi/zprelation/friend/getGeekFriendList.json"
 JOB_DETAIL = "/wapi/zpgeek/job/detail.json"
+DELIVER_LIST = "/wapi/zprelation/resume/geekDeliverList"
 CHAT_PAGE = "/web/geek/chat"
 CARRIER = "/robots.txt"   # 同源静态页：不会被执行风控自检的前端脚本清空
 VERIFY_PAGE = "/web/passport/zp/verify.html"
 
 ROOT = Path(__file__).resolve().parents[1]
+RAW = ROOT / "data/raw"   # 运行期数据目录（gitignored，不随仓库分发）
 DEFAULT_CDP = "http://127.0.0.1:9222"
 CHROME_EXE = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 RUNTIME_PROFILE = ROOT / ".runtime" / "chrome-profile"
@@ -175,6 +177,51 @@ def make_record(f: dict, z: dict) -> dict:
     }
 
 
+DELIVERY_FIELDS = [
+    "jobName", "jobSalary", "jobExperience", "jobDegree", "brandName", "cityName",
+    "areaDistrict", "businessDistrict", "industryName", "scaleName", "brandStageName",
+    "jobLabels", "positionCategory", "salaryDesc", "salaryMonth", "actionDateDesc",
+    "encryptJobId", "jobValidStatus",
+]
+
+
+def make_conversation(f: dict, seq: int) -> dict:
+    """会话快照：只保留分析需要的脱敏字段，不含 securityId/uid/头像/招聘者姓名。"""
+    return {
+        "seq": seq,
+        "brandName": f.get("brandName", ""),
+        "recruiterTitle": f.get("title", ""),
+        "lastTime": f.get("lastTime", ""),
+        "lastMsg": f.get("lastMsg", ""),
+        "encryptJobId": f.get("encryptJobId", ""),
+        "friendSource": f.get("friendSource"),
+    }
+
+
+def make_delivery(c: dict) -> dict:
+    return {k: c.get(k) for k in DELIVERY_FIELDS}
+
+
+def write_snapshots(items: list[dict], cards: list[dict], raw_dir: Path = RAW) -> None:
+    """把会话/投递快照写进运行期数据目录；条数变少时保留旧数据，避免回退。"""
+    if not items and not cards:
+        return
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    conv = [make_conversation(f, i) for i, f in enumerate(items, 1)]
+    deliv = [make_delivery(c) for c in cards]
+    for name, data in [("conversations.json", conv), ("deliveries.json", deliv)]:
+        p = raw_dir / name
+        if p.exists():
+            try:
+                if len(data) < len(json.loads(p.read_text(encoding="utf-8"))):
+                    print(f"[snapshot] {name} 本轮条数更少，保留原有文件", file=sys.stderr)
+                    continue
+            except Exception:
+                pass
+        p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"[snapshot] {name} 写出 {len(data)} 条 -> {p}", file=sys.stderr)
+
+
 def solve_challenge(cookies: dict[str, str], challenge: dict) -> str | None:
     """遇到 code=37「您的环境存在异常」时，按官方 security.html 流程生成 __zp_stoken__。
 
@@ -226,6 +273,13 @@ def collect(cookies: dict[str, str], delay: float = 0.7) -> list[dict]:
         raise RuntimeError(f"会话列表获取失败: {friends}")
     items = friends["zpData"].get("result", [])
     print(f"[collect] 沟通会话 {len(items)} 条", file=sys.stderr)
+    try:
+        cards_resp = fetch(s, DELIVER_LIST)
+        cards = cards_resp.get("zpData", {}).get("cardList", []) if cards_resp.get("code") == 0 else []
+    except Exception as e:
+        print(f"[snapshot] 投递卡片获取失败（不影响 JD 采集）: {e}", file=sys.stderr)
+        cards = []
+    write_snapshots(items, cards)
 
     seen: set[str] = set()
     jobs: list[dict] = []
@@ -442,6 +496,13 @@ def collect_in_page(page, ctx, delay: float = 2.5) -> list[dict]:
         raise RuntimeError(f"会话列表获取失败: code={friends.get('code')} {friends.get('message')}")
     items = friends["zpData"].get("result", [])
     print(f"[collect:cdp] 沟通会话 {len(items)} 条", file=sys.stderr)
+    try:
+        cards_resp = page_get(DELIVER_LIST)
+        cards = cards_resp.get("zpData", {}).get("cardList", []) if cards_resp.get("code") == 0 else []
+    except Exception as e:
+        print(f"[snapshot] 投递卡片获取失败（不影响 JD 采集）: {e}", file=sys.stderr)
+        cards = []
+    write_snapshots(items, cards)
 
     seen: set[str] = set()
     jobs: list[dict] = []

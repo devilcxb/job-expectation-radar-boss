@@ -4,13 +4,22 @@
 
 `python3 main.py` 一条命令完成全流程：浏览器会话自举 → 全量采集 → 统计分析 → 生成 3 份报告 → 完整性与一致性自检。
 
-这是一套与具体岗位无关的通用流程：语料换成任何岗位、简历换成任何人的，都能跑出同样结构的产物。`report/` 与 `data/` 是**一次运行的示例产物**，不是工具的边界。
-
+> **这是一个工具仓库，不是数据仓库。** 仓库内**不含任何采集数据、简历、生成报告**：`data/raw/`、`data/analysis/`、`docs/data.json`、`report/0*.md` 全部被 `.gitignore` 排除，只在运行时产生或由用户自备。换任何岗位、任何人的简历都能跑出同样结构的产物。
+>
 > 设计约束：只做「信息字段」对照，不做能力匹配度评分、不判断候选人是否具备某项能力。
 
 ---
 
-## 一键运行
+## 快速开始
+
+```bash
+git clone <你的仓库地址> && cd job-expectation-radar
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+
+python3 main.py --init        # 生成 data/raw/resume.md 模板与可选语料模板
+```
+
+> ⚠️ **必须提前准备简历**：编辑 `data/raw/resume.md`，按自己的简历原文填写，并**填好末尾的「信息字段盘点」表**（第二列写 `有` / `未见`）。这是流水线唯一的必需输入，仓库不会附带任何人的简历。没准备就运行 `python3 main.py`，会在第 1 步明确报错并给出上面的初始化命令。
 
 ```bash
 python3 main.py                # 完整跑一遍：自动起/复用调试 Chrome，采集 + 分析 + 报告 + 自检
@@ -19,22 +28,24 @@ make check                     # 只跑完整性与一致性自检
 make preview                   # 本地预览静态可视化页
 ```
 
-前提：macOS + 本机 Chrome 已登录招聘平台 + `python3 -m pip install -r requirements.txt`。
-首次运行若平台要求点选验证，会在自动打开的浏览器窗口里提示，完成验证后流水线自动继续；验证态缓存在 `.runtime/cookies.json`，后续运行直接复用。
+前提：macOS + 本机 Chrome 已登录招聘平台 + Python 依赖已安装。首次运行若平台要求点选验证，会在自动打开的浏览器窗口里提示，完成验证后流水线自动继续；验证态缓存在 `.runtime/cookies.json`（gitignored），后续运行直接复用。
 
-常用参数（`main.py` 的 `main()` 入口，`python3 main.py --help` 查看全部）：
+**运行一次之后**才会出现：`data/raw/jobs.json`、`conversations.json`、`deliveries.json`、`data/analysis/metrics.json`、`docs/data.json`、`report/01~03`。这些是本机产物，不会进 Git。
+
+常用参数（`python3 main.py --help` 查看全部）：
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
+| `--init` | 关 | 生成 `data/raw/resume.md` 模板与 `data/raw/jd-corpus.json` 示例，不覆盖已有文件，然后退出 |
 | `--channel cdp\|http` | `cdp` | `cdp` 在真实浏览器页面上下文里采集；`http` 直接用本机 Chrome Cookie 发请求 |
 | `--cdp` | `http://127.0.0.1:9222` | 已登录 Chrome 调试实例地址，不存在时自动启动一个独立 profile 的实例 |
 | `--cookies-json` | 无 | 明文 Cookie JSON（`{"zp_at":"...","wt2":"..."}`），优先于缓存与本机读取 |
-| `--skip-collect` | 关 | 跳过采集，离线重算 |
+| `--skip-collect` | 关 | 跳过采集，离线重算（需要已有 `data/raw/jobs.json`） |
 | `--delay` | `2.5`（CDP）/ `0.7`（HTTP） | 每次请求间隔（秒） |
 | `--headless` | 关 | 无头启动调试 Chrome（无法完成人工点选验证） |
 | `--keep-browser` | 关 | 结束后保留本轮启动的调试实例 |
 | `--verify-timeout` | `300` | 等待人工验证的秒数 |
-| `--force` | 关 | 允许用更少的 JD 覆盖现有 `jobs.json` |
+| `--force` | 关 | 允许用更少的 JD 覆盖现有 `data/raw/jobs.json` |
 | `--no-verify` | 关 | 跳过最后的一致性自检 |
 
 ---
@@ -44,28 +55,30 @@ make preview                   # 本地预览静态可视化页
 | 能力 | 实现 |
 | --- | --- |
 | 一键编排 | 根目录 `main.py` 的 `main()`，按固定顺序串起 5 个阶段，任一步失败即中止并返回非 0；也可 `from main import main` 调用 |
+| 输入初始化 | `main.py --init` 从 `templates/` 生成简历模板与可选语料模板；`preflight()` 强制检查简历，缺失即给出可操作提示 |
 | 浏览器会话自举 | `collect.ensure_session` 检测/启动 9222 调试实例、注入登录态、缓存验证态 Cookie 到 `.runtime/` |
 | 复用本机登录态 | `--cdp` 连接已登录 Chrome 调试实例；或只读解密 macOS Chrome Cookie 库走 `--channel http` |
 | 风控挑战求解 | `code=37` 打开官方校验页由页面 ABC 脚本生成 `__zp_stoken__`；`code=36` 打开验证窗口等待人工点选；两种通道都支持 |
-| 防数据回退 | 本轮采集数少于现有 `jobs.json` 时默认拒绝覆盖，避免风控导致产物缩水 |
-| 批量采集 JD | 遍历沟通会话，逐个请求「查看职位」详情，输出结构化 `jobs.json` |
+| 防数据回退 | 本轮采集数少于现有 `data/raw/jobs.json` 时默认拒绝覆盖；快照条数变少同样保留旧数据 |
+| 批量采集 + 快照 | 遍历沟通会话逐个请求「查看职位」详情，输出 `jobs.json`、`conversations.json`、`deliveries.json`（脱敏） |
 | 语料归一 | 外部 JD 摘录与实采 JD 正文统一成 `{title, requirements[]}` 再统计 |
 | 维度统计 | 12 个期望维度按「命中 JD 数」计数，附代表原句 |
 | 关键词 / 硬门槛抽取 | 关键词命中计数 + 正则抽取年限、学历、团队规模、年龄、院校、证书 |
-| 简历字段对照 | 把简历拆成信息字段清单，逐项标注是否出现，输出缺口清单 |
+| 简历字段对照 | 从用户自备 `resume.md` 末尾盘点表解析字段覆盖情况，输出缺口清单 |
 | 报告生成 | `report/01`、`02` 由模板 + 指标渲染，`03` 由 `analyze.py` 直接写出；数字、排序、表格、代表原句全部数据驱动 |
-| 可复现可校验 | 纯文本输入 + 确定性统计；`scripts/verify.py` 固化 110+ 项校验 |
+| 可复现可校验 | 纯文本输入 + 确定性统计；`scripts/verify.py` 固化 110+ 项校验，无运行产物时只校验工具本身 |
 
 ## 流水线与数据流
 
 ```
                          ┌── main.py（python3 main.py）
-                         │  1 环境自检
-Chrome Cookie / .runtime ─┤  2 会话自举 + collect.py ──► data/raw/jobs.json ──┐
-                         │  3 analyze.py                                      │
-外部 JD 摘录 ────────────┤  4 render.py（模板 + 指标）                        │
-会话/投递快照/简历摘录 ───┤  5 verify.py 自检                                 │
-                         └────────────────────────────────────────────────────┤
+                         │  1 环境自检（必需简历 / 运行期数据 / 工程文件）
+用户自备 resume.md ──────┤
+Chrome Cookie / .runtime ─┤  2 会话自举 + collect.py ──► data/raw/*.json（运行期）
+                         │  3 analyze.py
+可选外部 JD 摘录 ────────┤  4 render.py（模板 + 指标）
+                         │  5 verify.py 自检
+                         └────────────────────────────────────────────────────┐
                                                                             ▼
                                                                   scripts/analyze.py
                                     ┌──────────────────┬─────────────────────┼──────────────────┐
@@ -80,57 +93,46 @@ Chrome Cookie / .runtime ─┤  2 会话自举 + collect.py ──► data/raw/
                                                           report/01-岗位期望图谱.md   report/02-简历信息缺口清单.md
 ```
 
-`analyze.py` 输出机器指标与报告 03；`render.py` 用同一份指标渲染报告 01/02；`verify.py` 反查两者是否确实由当前数据生成。
+`analyze.py` 输出机器指标与报告 03；`render.py` 用同一份指标渲染报告 01/02；`verify.py` 反查两者是否确实由当前数据生成。除模板与静态页外，右侧全部是运行期产物。
 
 ## 目录结构
 
 ```
 .
-├── main.py                         Python 主入口（main() 编排 5 个阶段）
-├── Makefile                        make / make check / make preview
+├── main.py                         Python 主入口（main() 编排 5 个阶段；--init 生成输入模板）
+├── Makefile                        make / make init / make check / make preview
 ├── README.md
 ├── LICENSE                         MIT
 ├── requirements.txt                Python 依赖
-├── .gitignore                      排除 .runtime/、Cookie 明文与缓存
+├── .gitignore                      排除运行期数据、简历、生成报告、.runtime/、.venv/
+├── templates/                      ★ 随仓库分发的输入模板（唯一可复制成输入的文件）
+│   ├── resume.example.md           简历结构化摘录模板（含「信息字段盘点」表）
+│   └── jd-corpus.example.json      可选外部 JD 语料格式示例
 ├── scripts/
-│   ├── collect.py                  JD 采集器 + 会话自举 + 风控求解
+│   ├── collect.py                  JD 采集器 + 会话自举 + 风控求解 + 快照写出
 │   ├── analyze.py                  统计 + metrics/docs/03 生成
 │   ├── render.py                   模板渲染报告 01/02
 │   └── verify.py                   完整性与一致性自检
-├── data/
-│   ├── raw/
-│   │   ├── conversations.json      沟通会话快照（脱敏）
-│   │   ├── deliveries.json         投递卡片快照（脱敏）
-│   │   ├── jobs.json               采集器输出的职位详情（含 postDescription）
-│   │   ├── jd-corpus.json          外部 JD 摘录（带来源链接）
-│   │   ├── resume.md               简历结构化摘录（脱敏）
-│   │   └── screenshot-observation.md  截图可见信息（人工记录）
-│   └── analysis/
-│       └── metrics.json            机器生成的指标（由 analyze.py 覆盖写）
-├── report/
-│   ├── templates/
-│   │   ├── 01-岗位期望图谱.md.tpl    报告 01 模板（{{占位符}}）
-│   │   └── 02-简历信息缺口清单.md.tpl 报告 02 模板
-│   ├── 01-岗位期望图谱.md           由模板渲染（不要手工编辑）
-│   ├── 02-简历信息缺口清单.md       由模板渲染（不要手工编辑）
-│   └── 03-数据指标.md              自动生成的数据表（由 analyze.py 覆盖写）
-├── docs/
-│   ├── index.html                   静态可视化页
-│   └── data.json                    静态页数据（由 analyze.py 覆盖写）
-└── .runtime/                       运行期产物（gitignored）：调试 Chrome profile、登录态缓存
+├── report/templates/               ★ 随仓库分发的报告叙述模板（{{占位符}}）
+├── docs/index.html                 ★ 随仓库分发的静态可视化页
+├── data/raw/                       ✗ gitignored：用户自备简历 + 采集器输出的 JSON
+├── data/analysis/                  ✗ gitignored：metrics.json
+├── docs/data.json                  ✗ gitignored：静态页数据
+├── report/0*.md                    ✗ gitignored：生成的 3 份报告
+└── .runtime/                       ✗ gitignored：调试 Chrome profile、登录态缓存
 ```
 
-带「覆盖写 / 由模板渲染」标记的文件不要手工编辑；改叙述文字请改 `report/templates/`，改数字请改输入语料或 `scripts/analyze.py` 的配置常量。
+带 ★ 的是工程代码/模板，带 ✗ 的是运行期产物。改叙述文字请改 `report/templates/`；改数字请改输入语料或 `scripts/analyze.py` 的配置常量。报告模板里的「简历现状」叙述基于一次示例简历撰写，换简历时建议同步替换。
 
 ## 输入 / 输出数据契约
 
-| 文件 | 生成者 | 关键字段 |
+| 文件 | 来源 | 关键字段 |
 | --- | --- | --- |
-| `data/raw/jd-corpus.json` | 人工 | `id`、`title`、`salary`、`industry`、`source`、`requirements[]` |
-| `data/raw/jobs.json` | `collect.py` | `encryptJobId`、`jobName`、`salaryDesc`、`postDescription`、`brandName`、`showSkills[]` |
-| `data/raw/conversations.json` | 人工/采集 | `seq`、`brandName`、`recruiterTitle`、`lastTime`、`lastMsg`、`encryptJobId` |
-| `data/raw/deliveries.json` | 人工/采集 | `jobName`、`jobSalary`、`brandName`、`cityName`、`jobLabels` 等 |
-| `data/raw/resume.md` | 人工 | 简历条目 + 末尾的「信息字段盘点表」 |
+| `data/raw/resume.md` | **必需，用户自备**（`--init` 生成模板） | 简历条目 + 末尾「信息字段盘点」表（第二列 `有` / `未见`） |
+| `data/raw/jobs.json` | `collect.py` 运行期生成 | `encryptJobId`、`jobName`、`salaryDesc`、`postDescription`、`brandName`、`showSkills[]` |
+| `data/raw/conversations.json` | `collect.py` 运行期生成 | `seq`、`brandName`、`recruiterTitle`、`lastTime`、`lastMsg`、`encryptJobId` |
+| `data/raw/deliveries.json` | `collect.py` 运行期生成 | `jobName`、`jobSalary`、`brandName`、`cityName`、`jobLabels` 等 |
+| `data/raw/jd-corpus.json` | 可选，用户自备（`--init` 生成示例） | `id`、`title`、`salary`、`industry`、`source`、`requirements[]` |
 | `data/analysis/metrics.json` | `analyze.py` | `corpus_size`、`external_corpus_size`、`boss_jd_count`、`dimensions[]`、`keywords[]`、`thresholds[]`、`resume_fields[]`、`sources[]` |
 | `docs/data.json` | `analyze.py` | 与 `metrics.json` 同源同内容，供静态页 fetch |
 | `report/01`、`report/02` | `render.py` | 模板占位符：`{{CORPUS_SIZE}}`、`{{DIM:维度名}}`、`{{DIMC:维度名}}`、`{{TH:门槛名}}`、`{{DIM_TABLE}}`、`{{THRESHOLD_TABLE}}`、`{{TOP5}}`、`{{QUOTES}}` |
@@ -140,9 +142,10 @@ Chrome Cookie / .runtime ─┤  2 会话自举 + collect.py ──► data/raw/
 
 ## 配置与扩展
 
-- 换岗位 / 换统计口径：编辑 `scripts/analyze.py` 顶部 `DIMENSIONS`、`THRESHOLDS`、`TOP_KEYWORDS`、`RESUME_FIELDS`（换简历时按 `data/raw/resume.md` 末尾盘点表更新）。
+- 换岗位 / 换统计口径：编辑 `scripts/analyze.py` 顶部 `DIMENSIONS`、`THRESHOLDS`、`TOP_KEYWORDS`、`RESUME_FIELDS`（兜底字段清单）、`DIM_FIELD_MAP`（维度→简历字段映射）。
+- 换简历：编辑 `data/raw/resume.md`，末尾盘点表增删字段行后，同步更新上面几处配置与报告模板叙述。
 - 换报告叙述：`report/templates/*.tpl`；维度问句、门槛常见取值、结论短句等编辑性文案在 `scripts/render.py` 的 `QUESTIONS`、`THRESHOLD_VALUES`、`TOP5_TEXT`。
-- 换接口 / 输出路径：`scripts/collect.py` 顶部 `FRIEND_LIST`、`JOB_DETAIL`、`BASE`，以及 `--output`。
+- 换接口 / 输出路径：`scripts/collect.py` 顶部 `FRIEND_LIST`、`JOB_DETAIL`、`DELIVER_LIST`、`BASE`，以及 `--output`。
 - 换可视化：`docs/index.html` 只依赖 `docs/data.json` 的字段，换数据无需改页面。
 
 ## 运行环境与限制
@@ -157,8 +160,8 @@ Chrome Cookie / .runtime ─┤  2 会话自举 + collect.py ──► data/raw/
 
 ## 隐私
 
-- 原始简历 `.docx`、Cookie 明文、token 与登录凭据均不入库；`.gitignore` 已排除 `.runtime/`、`.cookies.json`、`ck.json`、`*.db` 与缓存目录。
-- 会话快照已移除 `securityId`、uid、头像 URL 与招聘者姓名；`resume.md` 中联系方式已脱敏。
+- **仓库不附带简历、采集数据或生成报告**：原始简历 `.docx`、Cookie 明文、token 与登录凭据均不入库；`.gitignore` 已排除 `data/raw/`、`data/analysis/`、`docs/data.json`、`report/0*.md`、`.runtime/`、`.venv/` 与缓存目录。
+- 会话快照已移除 `securityId`、uid、头像 URL 与招聘者姓名；用户自备的 `resume.md` 建议自行脱敏（模板中已给出提示）。
 
 ## 完整性与一致性自检
 
@@ -167,7 +170,7 @@ make check            # 等价于 python3 scripts/verify.py
 python3 main.py --skip-collect  # 离线重算后自动跑同一套自检
 ```
 
-`verify.py` 覆盖：根目录 `main.py` 与 `scripts/*.py` 编译（旧命名扫描自动跳过 `.venv/`、`.runtime/`、缓存与 IDE 目录，避免把二进制当 UTF-8 读取）、全部 JSON 合法、`metrics.json == docs/data.json`、各计数与原始数据自洽、JD 正文非空、`analyze.py`/`render.py` 重算结果与磁盘文件逐字一致（幂等）、报告无未解析占位符、维度表与正文百分比逐项对上指标、硬门槛口径一致、README 与静态页引用存在、无旧命名残留。校验项数随报告引用与维度数量自动增长，运行时会打印 PASS/FAIL 计数。
+`verify.py` 覆盖：根目录 `main.py` 与 `scripts/*.py` 编译、JSON 合法、输入模板存在、README 明确提示必须自备简历、`.gitignore` 排除运行期产物、README 与静态页引用存在、无旧命名残留（旧命名扫描自动跳过 `.venv/`、`.runtime/`、缓存与 IDE 目录，避免把二进制当 UTF-8 读取）。**有运行产物时**追加校验：`metrics.json == docs/data.json`、各计数与原始数据自洽、JD 正文非空、`analyze.py`/`render.py` 重算结果与磁盘文件逐字一致（幂等）、报告无未解析占位符、维度表与正文百分比逐项对上指标、硬门槛口径一致。校验项数随报告引用与维度数量自动增长，运行时会打印 PASS/FAIL 计数。
 
 ## 上传到 GitHub 与 Pages
 
@@ -179,7 +182,7 @@ git branch -M main
 git push -u origin main
 ```
 
-GitHub Pages：Settings → Pages → Source 选 `Deploy from a branch` → 分支 `main`、目录 `/docs`。
+GitHub Pages：Settings → Pages → Source 选 `Deploy from a branch` → 分支 `main`、目录 `/docs`。静态页需要 `docs/data.json`，请在本机跑一次流水线生成后自行决定是否上传（默认被忽略）。
 
 ## License
 

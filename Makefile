@@ -1,6 +1,8 @@
-.PHONY: all check preview
+.PHONY: all init check preview
 all:
 	python3 main.py
+init:
+	python3 main.py --init
 check:
 	python3 scripts/verify.py
 preview:

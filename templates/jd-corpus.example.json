@@ -1,0 +1,14 @@
+[
+  {
+    "id": "EXT-EXAMPLE-01",
+    "title": "示例：某制造业上市公司 CIO",
+    "salary": "示例年薪区间",
+    "industry": "示例行业",
+    "source": "https://example.com/job-detail/example",
+    "requirements": [
+      "制定中长期数字化与 AI 发展规划，明确实施路线图、预算与治理机制",
+      "与 CEO 及业务负责人协作，把 AI 应用从试点推进到规模化落地，对经营结果负责",
+      "统筹 ERP、MES、PLM 等核心系统与数据治理，打通业务与财务口径"
+    ]
+  }
+]
